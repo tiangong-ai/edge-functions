@@ -12,8 +12,8 @@ checkPaths:
   - README.md
   - .docpact/config.yaml
   - supabase/functions/**
-lastReviewedAt: 2026-10-15
-lastReviewedCommit: 757ab0fda9e5259fb0ab39ce16ab54063d20ca26
+lastReviewedAt: 2026-12-30
+lastReviewedCommit: 4ef643da900ab1faf5eaaaa9c27b27f0343a159a
 ---
 
 # Edge Function Repository Contract
