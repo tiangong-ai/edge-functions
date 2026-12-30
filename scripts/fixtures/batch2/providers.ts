@@ -5,6 +5,8 @@ export const observations = {
   logDocuments: [] as Array<Record<string, unknown>>,
   rpcCalls: [] as Array<{ name: string; args?: unknown; authHeader?: string }>,
   tableInCalls: [] as Array<{ table: string; values: string[]; authHeader?: string }>,
+  bigqueryCreateJobCalls: [] as Array<Record<string, unknown>>,
+  bigqueryResultCalls: [] as Array<unknown>,
 };
 
 export const providerOverrides = {
@@ -19,6 +21,10 @@ export const providerOverrides = {
   // deno-lint-ignore no-explicit-any
   journalsRows: [] as Array<Record<string, any>>,
   loginDelayMsByEmail: new Map<string, number>(),
+  // deno-lint-ignore no-explicit-any
+  bigqueryRows: [] as Array<Record<string, any>>,
+  bigqueryError: null as Error | null,
+  bigqueryResultError: null as Error | null,
 };
 
 export const remoteEmails = new Set<string>();
@@ -30,10 +36,15 @@ export function resetObservations() {
   observations.logDocuments.length = 0;
   observations.rpcCalls.length = 0;
   observations.tableInCalls.length = 0;
+  observations.bigqueryCreateJobCalls.length = 0;
+  observations.bigqueryResultCalls.length = 0;
   providerOverrides.pineconeMatches = [];
   providerOverrides.pineconeQueryHandler = null;
   providerOverrides.journalsRows = [];
   providerOverrides.loginDelayMsByEmail.clear();
+  providerOverrides.bigqueryRows = [];
+  providerOverrides.bigqueryError = null;
+  providerOverrides.bigqueryResultError = null;
 }
 
 export class Redis {
@@ -159,11 +170,21 @@ export const createClient = (_url: string, _key: string, options?: Record<string
 export class BigQuery {
   constructor(_options: unknown) {}
 
-  createQueryJob(_options: unknown) {
+  createQueryJob(options: Record<string, unknown>) {
+    observations.bigqueryCreateJobCalls.push(options);
+    if (providerOverrides.bigqueryError) {
+      return Promise.reject(providerOverrides.bigqueryError);
+    }
     return Promise.resolve([
       {
         id: 'offline-job',
-        getQueryResults: () => Promise.resolve([[]]),
+        getQueryResults: (resultOptions?: unknown) => {
+          observations.bigqueryResultCalls.push(resultOptions);
+          if (providerOverrides.bigqueryResultError) {
+            return Promise.reject(providerOverrides.bigqueryResultError);
+          }
+          return Promise.resolve([[...providerOverrides.bigqueryRows]]);
+        },
       },
     ]);
   }

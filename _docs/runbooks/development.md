@@ -14,7 +14,7 @@ checkPaths:
   - Dockerfile
   - supabase/**
 lastReviewedAt: 2026-12-31
-lastReviewedCommit: 47db5495f01f17b9d09bf37d68c125ecf8ae89cf
+lastReviewedCommit: 6af68eb113a2ea930b9a27900aa52ad82910caba
 ---
 
 # Edge Function Development Runbook
@@ -66,7 +66,7 @@ deno test --no-config --import-map scripts/fixtures/batch2/import_map.json --all
 deno check --no-lock --config supabase/functions/deno.json supabase/functions/*/index.ts
 ```
 
-The `email-auth-contracts` CI job runs these offline contract and entrypoint typecheck commands with Deno 2.1.4, matching the documented local/runtime baseline. `scripts/sci_search_test.ts` verifies that `sci_search` skips OpenSearch `mget` and returns HTTP 200 `[]` when `extK > 0` produces no neighbor IDs (such as a non-existent DOI filter), merges adjacent chunks when hits exist, and still propagates backend execution errors. `scripts/search_contracts_test.ts` covers empty adjacent-chunk `mget` guards, per-document `mget` error propagation, zero-result `patent_search` handling, filter omission and multi-field mapping, metadata field mapping/guards, and `meta_contains` short-circuit/error propagation. `scripts/batch2_hardening_test.ts` verifies `corsHeaders` on 200/400/401 responses, strict JSON and bounded `query`/`topK`/`extK`/`maxResults` validation, request-scoped stateless Supabase clients with per-request Bearer binding, and OpenSearch client reuse in `logInsert`.
+The `email-auth-contracts` CI job runs these offline contract and entrypoint typecheck commands with Deno 2.1.4, matching the documented local/runtime baseline. `scripts/sci_search_test.ts` verifies that `sci_search` uses `_shared/search_helpers.ts` to skip OpenSearch `mget` and return HTTP 200 `[]` when `extK > 0` produces no neighbor IDs (such as a non-existent DOI filter), omit empty filters and preserve `0` timestamp bounds, merge adjacent chunks when hits exist, reject malformed `filter`/`datefilter` inputs with HTTP 400 + CORS, and propagate backend and per-document `mget` errors. `scripts/search_contracts_test.ts` covers empty adjacent-chunk `mget` guards, per-document `mget` error propagation, zero-result `patent_search` handling, strict `filter`/`datefilter` validation, empty-array filter omission and multi-field mapping, metadata field mapping/guards, and `meta_contains` short-circuit/error propagation. `scripts/batch2_hardening_test.ts` verifies `corsHeaders` on 200/400/401 responses, strict JSON and bounded `query`/`topK`/`extK`/`maxResults` validation, `bigquery_search` parameterized query/limit forwarding, row return, and error propagation, request-scoped stateless Supabase clients with per-request Bearer binding, and OpenSearch client reuse in `logInsert`.
 
 The handler tests substitute only provider SDKs/generation/embedding with fixtures; the request handlers, email decoder, shared authorization helper and `logInsert` document construction remain real. They must cover Redis/memory/login paths, rejected auth, the original email in logged documents, and session-dependent metadata branches. Confirm the exact command/result before delivery; the fixtures are not live retrieval qualification.
 

@@ -30,6 +30,7 @@ import {
   buildOpenSearchSearchBody,
   fetchExtendedOpenSearchDocs,
   filterToPCQuery,
+  normalizeSearchFilter,
   parseTagsField,
   PineconeFilter,
   SearchFilter,
@@ -345,7 +346,7 @@ Deno.serve(async (req) => {
   try {
     const body = await parseJsonObject(req);
     query = normalizeRequiredString(body.query, 'query');
-    filter = body.filter as SearchFilter | undefined;
+    filter = normalizeSearchFilter(body.filter);
     topK = normalizeBoundedInteger(body.topK, {
       defaultValue: 5,
       min: 1,

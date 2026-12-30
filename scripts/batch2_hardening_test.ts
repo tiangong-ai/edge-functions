@@ -308,6 +308,91 @@ Deno.test(
   },
 );
 
+Deno.test(
+  'bigquery_search: forwards parameterized query and maxResults, returns rows, and propagates backend errors',
+  async () => {
+    const email = 'bq-results+bigquery_search@example.com';
+    remoteEmails.add(email);
+
+    resetObservations();
+    const expectedRows = [
+      { GLOBALEVENTID: 'evt-1', Actor1Name: 'EUROPEAN UNION', SOURCEURL: 'https://example.test/1' },
+    ];
+    providerOverrides.bigqueryRows = expectedRows;
+
+    const okRes = await makeRequest(
+      'bigquery_search',
+      JSON.stringify({ query: '  battery recycling  ', maxResults: 7 }),
+      email,
+    );
+    equal(okRes.status, 200, 'bigquery_search returns HTTP 200');
+    equal(
+      okRes.headers.get('Access-Control-Allow-Origin'),
+      '*',
+      'bigquery_search 200 includes CORS',
+    );
+    equal(await okRes.json(), expectedRows, 'bigquery_search returns BigQuery rows');
+    equal(observations.bigqueryCreateJobCalls.length, 1, 'Creates one BigQuery job');
+    const jobOptions = observations.bigqueryCreateJobCalls[0];
+    assert(
+      typeof jobOptions.query === 'string' &&
+        jobOptions.query.includes('TIMESTAMP_TRUNC(_PARTITIONTIME, DAY)') &&
+        jobOptions.query.includes('@searchQuery') &&
+        jobOptions.query.includes('LIMIT @maxResults') &&
+        !jobOptions.query.includes('LIMIT 1000') &&
+        !jobOptions.query.includes('battery recycling'),
+      `BigQuery SQL must be parameterized and partition-bounded: ${String(jobOptions.query)}`,
+    );
+    equal(
+      jobOptions.params,
+      { searchQuery: 'battery recycling', maxResults: 7 },
+      'BigQuery job receives trimmed query and maxResults params',
+    );
+    equal(
+      observations.bigqueryResultCalls,
+      [undefined],
+      'getQueryResults is called without options so SDK auto-pagination waits for pending jobs',
+    );
+
+    resetObservations();
+    providerOverrides.bigqueryError = new Error('BigQuery quota exceeded');
+    let caught: unknown;
+    try {
+      await makeRequest(
+        'bigquery_search',
+        JSON.stringify({ query: 'battery recycling', maxResults: 5 }),
+        email,
+      );
+    } catch (error) {
+      caught = error;
+    }
+    assert(
+      caught instanceof Error,
+      'BigQuery backend failure must propagate instead of returning []',
+    );
+    equal(caught.message, 'BigQuery quota exceeded', 'BigQuery error message is preserved');
+
+    resetObservations();
+    providerOverrides.bigqueryResultError = new Error('BigQuery result stream failed');
+    let resultError: unknown;
+    try {
+      await makeRequest(
+        'bigquery_search',
+        JSON.stringify({ query: 'battery recycling', maxResults: 5 }),
+        email,
+      );
+    } catch (error) {
+      resultError = error;
+    }
+    assert(resultError instanceof Error, 'BigQuery getQueryResults failure must propagate');
+    equal(
+      resultError.message,
+      'BigQuery result stream failed',
+      'BigQuery result error message is preserved',
+    );
+  },
+);
+
 for (const name of ['info_extract', 'kg_generate'] as const) {
   Deno.test(`${name}: rejects missing context with HTTP 400`, async () => {
     resetObservations();
@@ -374,8 +459,7 @@ for (const name of ['esg_search', 'standard_search'] as const) {
       assert(
         observations.supabaseClientCreations.every((entry) => {
           const auth = entry.options?.auth as
-            | { autoRefreshToken?: boolean; persistSession?: boolean }
-            | undefined;
+            { autoRefreshToken?: boolean; persistSession?: boolean } | undefined;
           return auth?.autoRefreshToken === false && auth?.persistSession === false;
         }),
         `${name} only creates stateless Supabase clients`,
@@ -472,8 +556,7 @@ Deno.test(
     assert(
       observations.supabaseClientCreations.every((entry) => {
         const auth = entry.options?.auth as
-          | { autoRefreshToken?: boolean; persistSession?: boolean }
-          | undefined;
+          { autoRefreshToken?: boolean; persistSession?: boolean } | undefined;
         return auth?.autoRefreshToken === false && auth?.persistSession === false;
       }),
       'sci_search only creates stateless Supabase clients',

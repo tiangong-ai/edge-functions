@@ -229,3 +229,149 @@ Deno.test(
     );
   },
 );
+
+Deno.test(
+  'sci_search: omits empty filter from Pinecone/OpenSearch and preserves 0 datefilter bound',
+  async () => {
+    resetObservations();
+    providerOverrides.opensearchMget = strictOpenSearchMget();
+
+    const emptyRes = await invokeSci({ extK: 0, getMeta: false });
+    equal(emptyRes.status, 200, 'Empty filter search returns HTTP 200');
+    assert(
+      !('filter' in observations.pineconeQueries[0]),
+      'sci_search omits Pinecone filter when no filter is supplied',
+    );
+    const emptyOsQuery = observations.opensearchSearches[0]?.body?.query as {
+      bool?: { filter?: unknown };
+    };
+    assert(
+      !('filter' in (emptyOsQuery?.bool ?? {})),
+      'sci_search omits OpenSearch bool.filter when no filter is supplied',
+    );
+
+    resetObservations();
+    const zeroRes = await invokeSci({
+      filter: { journal: [] },
+      datefilter: { date: { gte: 0 } },
+      extK: 0,
+      getMeta: false,
+    });
+    equal(zeroRes.status, 200, 'Zero timestamp datefilter returns HTTP 200');
+    equal(
+      observations.pineconeQueries[0]?.filter,
+      { $and: [{ date: { $gte: 0 } }] },
+      'sci_search skips empty journal array and preserves gte: 0 in Pinecone filter',
+    );
+    const zeroOsQuery = observations.opensearchSearches[0]?.body?.query as {
+      bool?: { filter?: unknown };
+    };
+    equal(
+      zeroOsQuery?.bool?.filter,
+      [{ range: { date: { gte: 0 } } }],
+      'sci_search skips empty journal array and preserves gte: 0 in OpenSearch filter',
+    );
+  },
+);
+
+Deno.test(
+  'sci_search: propagates per-document OpenSearch mget error items and non-array body.docs',
+  async () => {
+    resetObservations();
+    providerOverrides.pineconeMatches = [
+      {
+        id: 'paper-err_1',
+        metadata: {
+          doi: '10.1000/err-doi',
+          text: 'Chunk 1 text',
+          journal: 'Journal of Test Science',
+          date: 1704067200,
+        },
+      },
+    ];
+    providerOverrides.opensearchMget = () =>
+      Promise.resolve({
+        body: {
+          docs: [
+            { _id: 'paper-err_0', found: false },
+            {
+              _id: 'paper-err_2',
+              error: { type: 'unavailable_shards_exception', reason: 'shard unavailable' },
+            },
+          ],
+        },
+      });
+
+    let perDocError: unknown;
+    try {
+      await invokeSci({ extK: 1, getMeta: false });
+    } catch (error) {
+      perDocError = error;
+    }
+    assert(perDocError instanceof Error, 'Per-document mget error must propagate in sci_search');
+    assert(
+      perDocError.message.includes('unavailable_shards_exception'),
+      `Per-document mget error preserves details: ${perDocError.message}`,
+    );
+
+    resetObservations();
+    providerOverrides.pineconeMatches = [
+      {
+        id: 'paper-malformed_1',
+        metadata: {
+          doi: '10.1000/malformed-doi',
+          text: 'Chunk 1 text',
+          journal: 'Journal of Test Science',
+          date: 1704067200,
+        },
+      },
+    ];
+    providerOverrides.opensearchMget = () =>
+      Promise.resolve({
+        body: { docs: null as unknown as unknown[] },
+      });
+
+    let malformedError: unknown;
+    try {
+      await invokeSci({ extK: 1, getMeta: false });
+    } catch (error) {
+      malformedError = error;
+    }
+    assert(malformedError instanceof Error, 'Malformed non-array mget body.docs must throw');
+    assert(
+      malformedError.message.includes('expected body.docs array'),
+      `Malformed mget error describes shape mismatch: ${malformedError.message}`,
+    );
+  },
+);
+
+Deno.test(
+  'sci_search: rejects malformed filter and datefilter with HTTP 400 and CORS before logging',
+  async () => {
+    const invalidBodies: Array<Record<string, unknown>> = [
+      { filter: 'not-an-object', getMeta: false },
+      { filter: ['10.1000/doi'], getMeta: false },
+      { filter: { doi: '10.1000/not-an-array' }, getMeta: false },
+      { filter: { doi: [123] }, getMeta: false },
+      { datefilter: '2024', getMeta: false },
+      { datefilter: { date: '2024' }, getMeta: false },
+      { datefilter: { date: { gte: '0' } }, getMeta: false },
+      { datefilter: { date: { gte: 200, lte: 100 } }, getMeta: false },
+      { datefilter: { date: { extra: 1 } }, getMeta: false },
+    ];
+
+    for (const invalidBody of invalidBodies) {
+      resetObservations();
+      const response = await invokeSci(invalidBody);
+      equal(response.status, 400, `sci_search rejects ${JSON.stringify(invalidBody)} with 400`);
+      equal(
+        response.headers.get('Access-Control-Allow-Origin'),
+        '*',
+        'sci_search 400 includes CORS header',
+      );
+      equal(observations.logDocuments, [], 'sci_search does not log invalid filter requests');
+      equal(observations.pineconeQueries, [], 'sci_search skips Pinecone on invalid filters');
+      equal(observations.opensearchSearches, [], 'sci_search skips OpenSearch on invalid filters');
+    }
+  },
+);

@@ -26,6 +26,17 @@ import {
   RequestValidationError,
 } from '../_shared/http_utils.ts';
 import { generateEmbedding } from '../_shared/openai_embedding.ts';
+import {
+  buildOpenSearchFilters,
+  buildOpenSearchSearchBody,
+  fetchExtendedOpenSearchDocs,
+  filterToPCQuery,
+  normalizeSearchDateFilter,
+  normalizeSearchFilter,
+  PineconeFilter,
+  SearchDateFilter,
+  SearchFilter,
+} from '../_shared/search_helpers.ts';
 import { buildLexicalQueryCandidates } from '../_shared/search_query_utils.ts';
 import { authenticateUserSession } from '../_shared/supabase_auth.ts';
 import logInsert from '../_shared/supabase_function_log.ts';
@@ -106,69 +117,6 @@ function formatTimestampToYearMonth(timestamp: number): string {
   return `${year}-${month}`;
 }
 
-type FilterType = { [field: string]: string[] };
-type DateFilterType = { [field: string]: { gte?: number; lte?: number } };
-
-type FiltersItem = {
-  terms?: { [field: string]: string[] };
-  range?: { [field: string]: { gte?: number; lte?: number } };
-};
-
-type FiltersType = FiltersItem[];
-
-type PCFilter = {
-  $and: Array<{ [field: string]: { $in?: string[]; $gte?: number; $lte?: number } }>;
-};
-
-function filterToPCQuery(filters: FiltersType): PCFilter {
-  const andConditions = filters.flatMap((item) => {
-    const conditions: Array<{ [field: string]: { $in?: string[]; $gte?: number; $lte?: number } }> =
-      [];
-
-    if (item.terms) {
-      for (const field in item.terms) {
-        conditions.push({
-          [field]: {
-            $in: item.terms[field],
-          },
-        });
-      }
-    }
-
-    if (item.range) {
-      for (const field in item.range) {
-        const rangeConditions: { $gte?: number; $lte?: number } = {};
-        if (item.range[field].gte) {
-          rangeConditions.$gte = item.range[field].gte;
-        }
-        if (item.range[field].lte) {
-          rangeConditions.$lte = item.range[field].lte;
-        }
-        conditions.push({
-          [field]: rangeConditions,
-        });
-      }
-    }
-    return conditions;
-  });
-
-  return {
-    $and: andConditions,
-  };
-}
-
-function getIdRange(id: string, extK: number): Set<string> {
-  const idRange = new Set<string>();
-  const match = id.match(/_(\d+)$/);
-  if (match) {
-    const baseId = parseInt(match[1], 10);
-    for (let i = Math.max(0, baseId - extK); i <= baseId + extK; i++) {
-      idRange.add(`${id.substring(0, id.lastIndexOf('_') + 1)}${i}`);
-    }
-  }
-  return idRange;
-}
-
 interface Document {
   sort_id: number;
   id: string;
@@ -187,8 +135,8 @@ const search = async (
   topK: number,
   extK: number,
   getMeta?: boolean,
-  filter?: FilterType,
-  datefilter?: DateFilterType,
+  filter?: SearchFilter,
+  datefilter?: SearchDateFilter,
 ) => {
   const searchVector = await generateEmbedding(semantic_query, {
     model: openai_embedding_model,
@@ -196,40 +144,10 @@ const search = async (
 
   // console.log(filter);
 
-  const filters = [];
-  if (filter || datefilter) {
-    const filtersArray: Array<{ terms?: typeof filter; range?: typeof datefilter }> = [];
-    if (filter) {
-      filtersArray.push({ terms: filter });
-    }
-    if (datefilter) {
-      filtersArray.push({ range: datefilter });
-    }
-    filters.push(...filtersArray);
-  }
+  const filters = buildOpenSearchFilters({ filter, datefilter });
   // console.log(filters);
 
-  const body = {
-    query: filters
-      ? {
-          bool: {
-            should: full_text_query.map((query) => ({
-              match: { text: query },
-            })),
-            minimum_should_match: 1,
-            filter: filters,
-          },
-        }
-      : {
-          bool: {
-            should: full_text_query.map((query) => ({
-              match: { text: query },
-            })),
-            minimum_should_match: 1,
-          },
-        },
-    size: topK,
-  };
+  const body = buildOpenSearchSearchBody(full_text_query, topK, filters);
   // console.log(body);
 
   interface QueryOptions {
@@ -237,7 +155,7 @@ const search = async (
     topK: number;
     includeMetadata: boolean;
     includeValues: boolean;
-    filter?: PCFilter;
+    filter?: PineconeFilter;
   }
 
   const queryOptions: QueryOptions = {
@@ -247,8 +165,9 @@ const search = async (
     includeValues: false,
   };
 
-  if (filters) {
-    queryOptions.filter = filterToPCQuery(filters);
+  const pcFilter = filterToPCQuery(filters);
+  if (pcFilter) {
+    queryOptions.filter = pcFilter;
   }
   // console.log(queryOptions.filter);
 
@@ -307,66 +226,29 @@ const search = async (
     }
   }
 
-  if (extK > 0 && id_set.size > 0) {
-    const extend_ids = new Set<string>();
-    for (const id of id_set) {
-      const idRange = getIdRange(id, extK);
-      for (const extendedId of idRange) {
-        extend_ids.add(extendedId);
-      }
-    }
+  if (extK > 0) {
+    const filteredResponse = await fetchExtendedOpenSearchDocs(
+      opensearchClient,
+      opensearch_index_name,
+      id_set,
+      extK,
+    );
 
-    for (const id of id_set) {
-      extend_ids.delete(id);
-    }
-
-    // console.log(extend_ids);
-
-    if (extend_ids.size > 0) {
-      const extFulltextResponse = await opensearchClient.mget({
-        index: opensearch_index_name,
-        body: {
-          ids: [...extend_ids],
-        },
+    for (const doc of filteredResponse) {
+      const sourceDoc = doc._source;
+      const date =
+        typeof sourceDoc.date === 'number'
+          ? formatTimestampToYearMonth(sourceDoc.date)
+          : String(sourceDoc.date ?? '');
+      // console.log(filteredResponse);
+      unique_docs.push({
+        sort_id: parseInt(doc._id.match(/_(\d+)$/)?.[1] ?? '0', 10),
+        id: sourceDoc.doi,
+        text: sourceDoc.text,
+        synonyms: extractSynonymTerms(sourceDoc),
+        journal: sourceDoc.journal ?? sourceDoc.jounal,
+        date,
       });
-      const filteredResponse = ((extFulltextResponse.body.docs ?? []) as unknown[]).filter(
-        (
-          doc: unknown,
-        ): doc is {
-          _id: string;
-          _source: Record<string, any>;
-          found: true;
-        } => {
-          if (!doc || typeof doc !== 'object') {
-            return false;
-          }
-
-          const record = doc as Record<string, unknown>;
-          return (
-            record.found === true &&
-            typeof record._id === 'string' &&
-            !!record._source &&
-            typeof record._source === 'object'
-          );
-        },
-      );
-
-      for (const doc of filteredResponse) {
-        const sourceDoc = doc._source;
-        const date =
-          typeof sourceDoc.date === 'number'
-            ? formatTimestampToYearMonth(sourceDoc.date)
-            : String(sourceDoc.date ?? '');
-        // console.log(filteredResponse);
-        unique_docs.push({
-          sort_id: parseInt(doc._id.match(/_(\d+)$/)?.[1] ?? '0', 10),
-          id: sourceDoc.doi,
-          text: sourceDoc.text,
-          synonyms: extractSynonymTerms(sourceDoc),
-          journal: sourceDoc.journal ?? sourceDoc.jounal,
-          date,
-        });
-      }
     }
   }
 
@@ -510,8 +392,8 @@ Deno.serve(async (req) => {
   }
 
   let query: string;
-  let filter: FilterType | undefined;
-  let datefilter: DateFilterType | undefined;
+  let filter: SearchFilter | undefined;
+  let datefilter: SearchDateFilter | undefined;
   let topK: number;
   let extK: number;
   let getMeta: boolean;
@@ -519,8 +401,8 @@ Deno.serve(async (req) => {
   try {
     const body = await parseJsonObject(req);
     query = normalizeRequiredString(body.query, 'query');
-    filter = body.filter as FilterType | undefined;
-    datefilter = body.datefilter as DateFilterType | undefined;
+    filter = normalizeSearchFilter(body.filter);
+    datefilter = normalizeSearchDateFilter(body.datefilter);
     topK = normalizeBoundedInteger(body.topK, {
       defaultValue: 5,
       min: 1,
