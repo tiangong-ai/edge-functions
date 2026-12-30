@@ -9,12 +9,12 @@ import { createClient, SupabaseClient } from '@supabase/supabase-js@2';
 import { Redis } from '@upstash/redis';
 import { corsHeaders } from '../_shared/cors.ts';
 import decodeApiKey from '../_shared/decode_api_key.ts';
-import { createEmailAuthCache } from '../_shared/email_auth_cache.ts';
 import {
   extractSynonymTerms,
   mergeSynonymTerms,
   prependSynonymsToText,
 } from '../_shared/document_synonyms.ts';
+import { createEmailAuthCache } from '../_shared/email_auth_cache.ts';
 import generateQuery from '../_shared/generate_query_en.ts';
 import { generateEmbedding } from '../_shared/openai_embedding.ts';
 import { buildLexicalQueryCandidates } from '../_shared/search_query_utils.ts';
@@ -301,12 +301,12 @@ const search = async (
     }
   }
 
-  if (extK > 0) {
+  if (extK > 0 && id_set.size > 0) {
     const extend_ids = new Set<string>();
     for (const id of id_set) {
       const idRange = getIdRange(id, extK);
-      for (const id of idRange) {
-        extend_ids.add(id);
+      for (const extendedId of idRange) {
+        extend_ids.add(extendedId);
       }
     }
 
@@ -316,49 +316,51 @@ const search = async (
 
     // console.log(extend_ids);
 
-    const extFulltextResponse = await opensearchClient.mget({
-      index: opensearch_index_name,
-      body: {
-        ids: [...extend_ids],
-      },
-    });
-    const filteredResponse = (extFulltextResponse.body.docs as unknown[]).filter(
-      (
-        doc: unknown,
-      ): doc is {
-        _id: string;
-        _source: Record<string, any>;
-        found: true;
-      } => {
-        if (!doc || typeof doc !== 'object') {
-          return false;
-        }
-
-        const record = doc as Record<string, unknown>;
-        return (
-          record.found === true &&
-          typeof record._id === 'string' &&
-          !!record._source &&
-          typeof record._source === 'object'
-        );
-      },
-    );
-
-    for (const doc of filteredResponse) {
-      const sourceDoc = doc._source;
-      const date =
-        typeof sourceDoc.date === 'number'
-          ? formatTimestampToYearMonth(sourceDoc.date)
-          : String(sourceDoc.date ?? '');
-      // console.log(filteredResponse);
-      unique_docs.push({
-        sort_id: parseInt(doc._id.match(/_(\d+)$/)?.[1] ?? '0', 10),
-        id: sourceDoc.doi,
-        text: sourceDoc.text,
-        synonyms: extractSynonymTerms(sourceDoc),
-        journal: sourceDoc.journal ?? sourceDoc.jounal,
-        date,
+    if (extend_ids.size > 0) {
+      const extFulltextResponse = await opensearchClient.mget({
+        index: opensearch_index_name,
+        body: {
+          ids: [...extend_ids],
+        },
       });
+      const filteredResponse = ((extFulltextResponse.body.docs ?? []) as unknown[]).filter(
+        (
+          doc: unknown,
+        ): doc is {
+          _id: string;
+          _source: Record<string, any>;
+          found: true;
+        } => {
+          if (!doc || typeof doc !== 'object') {
+            return false;
+          }
+
+          const record = doc as Record<string, unknown>;
+          return (
+            record.found === true &&
+            typeof record._id === 'string' &&
+            !!record._source &&
+            typeof record._source === 'object'
+          );
+        },
+      );
+
+      for (const doc of filteredResponse) {
+        const sourceDoc = doc._source;
+        const date =
+          typeof sourceDoc.date === 'number'
+            ? formatTimestampToYearMonth(sourceDoc.date)
+            : String(sourceDoc.date ?? '');
+        // console.log(filteredResponse);
+        unique_docs.push({
+          sort_id: parseInt(doc._id.match(/_(\d+)$/)?.[1] ?? '0', 10),
+          id: sourceDoc.doi,
+          text: sourceDoc.text,
+          synonyms: extractSynonymTerms(sourceDoc),
+          journal: sourceDoc.journal ?? sourceDoc.jounal,
+          date,
+        });
+      }
     }
   }
 

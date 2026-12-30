@@ -8,6 +8,23 @@ export const observations = {
   metadata: [] as string[],
   queries: [] as string[],
   bigqueryJobs: 0,
+  mgetCalls: [] as Array<{ index?: string; ids?: unknown }>,
+};
+
+export const providerOverrides = {
+  // deno-lint-ignore no-explicit-any
+  pineconeMatches: [] as Array<{ id: string; metadata?: Record<string, any> }>,
+  // deno-lint-ignore no-explicit-any
+  opensearchHits: [] as Array<Record<string, any>>,
+  opensearchSearchError: null as Error | null,
+  opensearchMget: null as
+    | ((request: { index?: string; body?: { ids?: unknown } }) => Promise<{
+        body: { docs: unknown[] };
+      }>)
+    | null,
+  // deno-lint-ignore no-explicit-any
+  journalsRows: [] as Array<Record<string, any>>,
+  journalsError: null as { message: string } | null,
 };
 
 export const remoteEmails = new Set<string>();
@@ -22,6 +39,13 @@ export function resetObservations() {
   observations.metadata.length = 0;
   observations.queries.length = 0;
   observations.bigqueryJobs = 0;
+  observations.mgetCalls.length = 0;
+  providerOverrides.pineconeMatches = [];
+  providerOverrides.opensearchHits = [];
+  providerOverrides.opensearchSearchError = null;
+  providerOverrides.opensearchMget = null;
+  providerOverrides.journalsRows = [];
+  providerOverrides.journalsError = null;
 }
 
 export class Redis {
@@ -59,10 +83,17 @@ export class Client {
   }
 
   search(_request: unknown) {
-    return Promise.resolve({ body: { hits: { hits: [] } } });
+    if (providerOverrides.opensearchSearchError) {
+      return Promise.reject(providerOverrides.opensearchSearchError);
+    }
+    return Promise.resolve({ body: { hits: { hits: [...providerOverrides.opensearchHits] } } });
   }
 
-  mget(_request: unknown) {
+  mget(request: { index?: string; body?: { ids?: unknown } }) {
+    observations.mgetCalls.push({ index: request?.index, ids: request?.body?.ids });
+    if (providerOverrides.opensearchMget) {
+      return providerOverrides.opensearchMget(request);
+    }
     return Promise.resolve({ body: { docs: [] } });
   }
 }
@@ -73,7 +104,8 @@ export class Pinecone {
   index(_name: string) {
     return {
       namespace: (_namespace: string) => ({
-        query: (_options: unknown) => Promise.resolve({ matches: [] }),
+        query: (_options: unknown) =>
+          Promise.resolve({ matches: [...providerOverrides.pineconeMatches] }),
       }),
     };
   }
@@ -105,7 +137,20 @@ export class SupabaseClient {
         const result = { data: [], error: null };
         return {
           ...result,
-          in: (_field: string, _values: string[]) => Promise.resolve(result),
+          in: (_field: string, values: string[]) => {
+            if (name === 'journals') {
+              if (providerOverrides.journalsError) {
+                return Promise.resolve({ data: null, error: providerOverrides.journalsError });
+              }
+              return Promise.resolve({
+                data: providerOverrides.journalsRows.filter(
+                  (row) => typeof row.doi === 'string' && values.includes(row.doi),
+                ),
+                error: null,
+              });
+            }
+            return Promise.resolve(result);
+          },
         };
       },
     };

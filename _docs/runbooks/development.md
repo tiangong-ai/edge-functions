@@ -13,8 +13,8 @@ checkPaths:
   - deno.json
   - Dockerfile
   - supabase/**
-lastReviewedAt: 2026-10-15
-lastReviewedCommit: 757ab0fda9e5259fb0ab39ce16ab54063d20ca26
+lastReviewedAt: 2026-12-30
+lastReviewedCommit: 4ef643da900ab1faf5eaaaa9c27b27f0343a159a
 ---
 
 # Edge Function Development Runbook
@@ -60,9 +60,10 @@ Run the pure cache contracts and actual-handler contracts without provider acces
 ```bash
 deno test --no-config scripts/email_auth_cache_test.ts
 deno test --no-config --import-map scripts/fixtures/email_auth/import_map.json --allow-env --allow-read=supabase/functions,scripts/fixtures/email_auth --deny-net scripts/email_auth_callers_test.ts
+deno test --no-config --import-map scripts/fixtures/email_auth/import_map.json --allow-env --allow-read=supabase/functions,scripts/fixtures/email_auth --deny-net scripts/sci_search_test.ts
 ```
 
-The `email-auth-contracts` CI job runs both commands with Deno 2.1.4, matching the documented local/runtime baseline.
+The `email-auth-contracts` CI job runs these offline contract commands with Deno 2.1.4, matching the documented local/runtime baseline. `scripts/sci_search_test.ts` additionally verifies that `sci_search` skips OpenSearch `mget` and returns HTTP 200 `[]` when `extK > 0` produces no neighbor IDs (such as a non-existent DOI filter), merges adjacent chunks when hits exist, and still propagates backend execution errors.
 
 The handler tests substitute only provider SDKs/generation/embedding with fixtures; the request handlers, email decoder, shared authorization helper and `logInsert` document construction remain real. They must cover Redis/memory/login paths, rejected auth, the original email in logged documents, and session-dependent metadata branches. Confirm the exact command/result before delivery; the fixtures are not live retrieval qualification.
 
@@ -122,6 +123,4 @@ Live evidence needs distinct synthetic markers returned from both retrieval back
 
 Follow [the isolated live qualification runbook](isolated-live-qualification.md) for deployed HTTP/provider tests and the explicit cleanup evidence contract.
 
-Its Crossref harness accepts canonical `knowledge-base`/`agent-skills` sibling
-checkouts and the legacy workspace names. Run its path-selection and safety
-contracts offline with `python3 scripts/live_edge/crossref_check.py --self-test`.
+Its Crossref harness accepts canonical `knowledge-base`/`agent-skills` sibling checkouts and the legacy workspace names. Run its path-selection and safety contracts offline with `python3 scripts/live_edge/crossref_check.py --self-test`.
