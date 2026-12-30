@@ -9,14 +9,22 @@ import { createClient } from '@supabase/supabase-js@2';
 import { Redis } from '@upstash/redis';
 import { corsHeaders } from '../_shared/cors.ts';
 import decodeApiKey from '../_shared/decode_api_key.ts';
-import { createEmailAuthCache } from '../_shared/email_auth_cache.ts';
 import {
   extractSynonymTerms,
   mergeSynonymTerms,
   prependSynonymsToText,
 } from '../_shared/document_synonyms.ts';
+import { createEmailAuthCache } from '../_shared/email_auth_cache.ts';
 import generateQuery from '../_shared/generate_query.ts';
 import { generateEmbedding } from '../_shared/openai_embedding.ts';
+import {
+  buildOpenSearchFilters,
+  buildOpenSearchSearchBody,
+  fetchExtendedOpenSearchDocs,
+  filterToPCQuery,
+  PineconeFilter,
+  SearchFilter,
+} from '../_shared/search_helpers.ts';
 import { buildLexicalQueryCandidates } from '../_shared/search_query_utils.ts';
 import supabaseAuth from '../_shared/supabase_auth.ts';
 import logInsert from '../_shared/supabase_function_log.ts';
@@ -65,46 +73,6 @@ const emailAuthCache = createEmailAuthCache(redis, {
   enabled: Deno.env.get('EMAIL_AUTH_L1_ENABLED')?.trim().toLowerCase() !== 'false',
 });
 
-type FilterType = { [field: string]: string[] };
-type FiltersItem = {
-  terms?: { [field: string]: string[] };
-};
-type FiltersType = FiltersItem[];
-
-type PCFilter = {
-  $and: Array<{ [field: string]: { $in?: string[] } }>;
-};
-
-function filterToPCQuery(filters: FiltersType): PCFilter {
-  const andConditions = filters.map((item) => {
-    if (item.terms) {
-      const field = Object.keys(item.terms)[0];
-      const values = item.terms[field];
-      return {
-        [field]: {
-          $in: values,
-        },
-      };
-    }
-    return {};
-  });
-  return {
-    $and: andConditions,
-  };
-}
-
-function getIdRange(id: string, extK: number): Set<string> {
-  const idRange = new Set<string>();
-  const match = id.match(/_(\d+)$/);
-  if (match) {
-    const baseId = parseInt(match[1], 10);
-    for (let i = Math.max(0, baseId - extK); i <= baseId + extK; i++) {
-      idRange.add(`${id.substring(0, id.lastIndexOf('_') + 1)}${i}`);
-    }
-  }
-  return idRange;
-}
-
 interface Document {
   sort_id: number;
   id: string;
@@ -118,7 +86,7 @@ const search = async (
   full_text_query: string[],
   topK: number,
   extK: number,
-  filter?: FilterType,
+  filter?: SearchFilter,
 ) => {
   // console.log(full_text_query, topK, filter);
 
@@ -128,34 +96,10 @@ const search = async (
 
   // console.log(filter);
 
-  const filters = [];
-
-  if (filter) {
-    filters.push({ terms: filter });
-  }
+  const filters = buildOpenSearchFilters({ filter });
   // console.log(filters);
 
-  const body = {
-    query: filters
-      ? {
-          bool: {
-            should: full_text_query.map((query) => ({
-              match: { text: query },
-            })),
-            minimum_should_match: 1,
-            filter: filters,
-          },
-        }
-      : {
-          bool: {
-            should: full_text_query.map((query) => ({
-              match: { text: query },
-            })),
-            minimum_should_match: 1,
-          },
-        },
-    size: topK,
-  };
+  const body = buildOpenSearchSearchBody(full_text_query, topK, filters);
 
   // console.log(body);
   // console.log(body.query.bool.filter);
@@ -165,7 +109,7 @@ const search = async (
     topK: number;
     includeMetadata: boolean;
     includeValues: boolean;
-    filter?: PCFilter;
+    filter?: PineconeFilter;
   }
 
   const queryOptions: QueryOptions = {
@@ -175,8 +119,9 @@ const search = async (
     includeValues: false,
   };
 
-  if (filters) {
-    queryOptions.filter = filterToPCQuery(filters);
+  const pcFilter = filterToPCQuery(filters);
+  if (pcFilter) {
+    queryOptions.filter = pcFilter;
   }
 
   // console.log(queryOptions.filter);
@@ -242,45 +187,11 @@ const search = async (
 
   // console.log(unique_doc_id_set);
   if (extK > 0) {
-    const extend_ids = new Set<string>();
-    for (const id of id_set) {
-      const idRange = getIdRange(id, extK);
-      for (const id of idRange) {
-        extend_ids.add(id);
-      }
-    }
-
-    for (const id of id_set) {
-      extend_ids.delete(id);
-    }
-
-    const extFulltextResponse = await opensearchClient.mget({
-      index: opensearch_index_name,
-      body: {
-        ids: [...extend_ids],
-      },
-    });
-
-    const filteredResponse = (extFulltextResponse.body.docs as unknown[]).filter(
-      (
-        doc: unknown,
-      ): doc is {
-        _id: string;
-        _source: Record<string, any>;
-        found: true;
-      } => {
-        if (!doc || typeof doc !== 'object') {
-          return false;
-        }
-
-        const record = doc as Record<string, unknown>;
-        return (
-          record.found === true &&
-          typeof record._id === 'string' &&
-          !!record._source &&
-          typeof record._source === 'object'
-        );
-      },
+    const filteredResponse = await fetchExtendedOpenSearchDocs(
+      opensearchClient,
+      opensearch_index_name,
+      id_set,
+      extK,
     );
     // console.log(filteredResponse);
 

@@ -53,6 +53,9 @@ jobs:
       - name: Offline sci_search adjacent-chunk extension contracts
         run: >-
           deno test --no-config --import-map scripts/fixtures/email_auth/import_map.json --allow-env --allow-read=supabase/functions,scripts/fixtures/email_auth --deny-net scripts/sci_search_test.ts
+      - name: Offline search filter, metadata, and adjacent-chunk contracts
+        run: >-
+          deno test --no-config --import-map scripts/fixtures/search_contracts/import_map.json --allow-env --allow-read=supabase/functions,scripts/fixtures --deny-net scripts/search_contracts_test.ts
 
       - name: Isolated log routing contract
         run: >-

@@ -13,8 +13,8 @@ checkPaths:
   - deno.json
   - Dockerfile
   - supabase/**
-lastReviewedAt: 2026-12-30
-lastReviewedCommit: 4ef643da900ab1faf5eaaaa9c27b27f0343a159a
+lastReviewedAt: 2026-12-31
+lastReviewedCommit: 71a43f8edf280b0051b0c5fe41dac11f6dac87c7
 ---
 
 # Edge Function Development Runbook
@@ -61,9 +61,10 @@ Run the pure cache contracts and actual-handler contracts without provider acces
 deno test --no-config scripts/email_auth_cache_test.ts
 deno test --no-config --import-map scripts/fixtures/email_auth/import_map.json --allow-env --allow-read=supabase/functions,scripts/fixtures/email_auth --deny-net scripts/email_auth_callers_test.ts
 deno test --no-config --import-map scripts/fixtures/email_auth/import_map.json --allow-env --allow-read=supabase/functions,scripts/fixtures/email_auth --deny-net scripts/sci_search_test.ts
+deno test --no-config --import-map scripts/fixtures/search_contracts/import_map.json --allow-env --allow-read=supabase/functions,scripts/fixtures --deny-net scripts/search_contracts_test.ts
 ```
 
-The `email-auth-contracts` CI job runs these offline contract commands with Deno 2.1.4, matching the documented local/runtime baseline. `scripts/sci_search_test.ts` additionally verifies that `sci_search` skips OpenSearch `mget` and returns HTTP 200 `[]` when `extK > 0` produces no neighbor IDs (such as a non-existent DOI filter), merges adjacent chunks when hits exist, and still propagates backend execution errors.
+The `email-auth-contracts` CI job runs these offline contract commands with Deno 2.1.4, matching the documented local/runtime baseline. `scripts/sci_search_test.ts` verifies that `sci_search` skips OpenSearch `mget` and returns HTTP 200 `[]` when `extK > 0` produces no neighbor IDs (such as a non-existent DOI filter), merges adjacent chunks when hits exist, and still propagates backend execution errors. `scripts/search_contracts_test.ts` covers empty adjacent-chunk `mget` guards, per-document `mget` error propagation, zero-result `patent_search` handling, filter omission and multi-field mapping, metadata field mapping/guards, and `meta_contains` short-circuit/error propagation.
 
 The handler tests substitute only provider SDKs/generation/embedding with fixtures; the request handlers, email decoder, shared authorization helper and `logInsert` document construction remain real. They must cover Redis/memory/login paths, rejected auth, the original email in logged documents, and session-dependent metadata branches. Confirm the exact command/result before delivery; the fixtures are not live retrieval qualification.
 
