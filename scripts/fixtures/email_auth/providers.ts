@@ -8,6 +8,8 @@ export const observations = {
   metadata: [] as string[],
   queries: [] as string[],
   bigqueryJobs: 0,
+  pineconeQueries: [] as Array<Record<string, unknown>>,
+  opensearchSearches: [] as Array<{ index?: string; body?: Record<string, unknown> }>,
   mgetCalls: [] as Array<{ index?: string; ids?: unknown }>,
 };
 
@@ -39,6 +41,8 @@ export function resetObservations() {
   observations.metadata.length = 0;
   observations.queries.length = 0;
   observations.bigqueryJobs = 0;
+  observations.pineconeQueries.length = 0;
+  observations.opensearchSearches.length = 0;
   observations.mgetCalls.length = 0;
   providerOverrides.pineconeMatches = [];
   providerOverrides.opensearchHits = [];
@@ -82,7 +86,10 @@ export class Client {
     return Promise.resolve({});
   }
 
-  search(_request: unknown) {
+  search(request: unknown) {
+    observations.opensearchSearches.push(
+      request as { index?: string; body?: Record<string, unknown> },
+    );
     if (providerOverrides.opensearchSearchError) {
       return Promise.reject(providerOverrides.opensearchSearchError);
     }
@@ -104,8 +111,10 @@ export class Pinecone {
   index(_name: string) {
     return {
       namespace: (_namespace: string) => ({
-        query: (_options: unknown) =>
-          Promise.resolve({ matches: [...providerOverrides.pineconeMatches] }),
+        query: (options: unknown) => {
+          observations.pineconeQueries.push(options as Record<string, unknown>);
+          return Promise.resolve({ matches: [...providerOverrides.pineconeMatches] });
+        },
       }),
     };
   }

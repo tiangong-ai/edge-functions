@@ -4,6 +4,11 @@
  *   --allow-env --allow-read=supabase/functions,scripts/fixtures \
  *   --deny-net scripts/search_contracts_test.ts
  */
+import { RequestValidationError } from '../supabase/functions/_shared/http_utils.ts';
+import {
+  buildOpenSearchFilters,
+  SearchFilter,
+} from '../supabase/functions/_shared/search_helpers.ts';
 import {
   observations,
   providerOverrides,
@@ -196,14 +201,22 @@ Deno.test('esg_search: preserves 0 timestamp in datefilter range', async () => {
   providerOverrides.opensearchMget = strictOpenSearchMget();
 
   const response = await invoke('esg_search', {
-    datefilter: { publication_date: { gte: 0 } },
+    datefilter: { publication_date: { gte: 0, lte: 0 } },
     extK: 0,
   });
   equal(response.status, 200, 'esg_search returns HTTP 200');
   equal(
     observations.pineconeQueries[0]?.filter,
-    { $and: [{ publication_date: { $gte: 0 } }] },
-    'gte: 0 is preserved in Pinecone range filter',
+    { $and: [{ publication_date: { $gte: 0, $lte: 0 } }] },
+    'gte: 0 and lte: 0 are preserved in Pinecone range filter',
+  );
+  const osQuery = observations.opensearchSearches[0]?.body?.query as {
+    bool?: { filter?: unknown };
+  };
+  equal(
+    osQuery?.bool?.filter,
+    [{ range: { publication_date: { gte: 0, lte: 0 } } }],
+    'gte: 0 and lte: 0 are preserved in OpenSearch range filter',
   );
 });
 
@@ -484,6 +497,98 @@ Deno.test(
     assert(
       caught.message.includes('expected body.docs array'),
       `Error describes malformed mget response: ${caught.message}`,
+    );
+  },
+);
+
+for (const name of [
+  'esg_search',
+  'standard_search',
+  'report_search',
+  'textbook_search',
+  'green_deal_search',
+  'internal_search',
+  'patent_search',
+] as const) {
+  Deno.test(
+    `${name}: rejects malformed filter values with HTTP 400 and CORS before provider calls`,
+    async () => {
+      const invalidFilters = [{ country: 'Japan' }, 'Japan', ['Japan'], { country: [123] }];
+
+      for (const invalidFilter of invalidFilters) {
+        resetObservations();
+        const response = await invoke(name, { filter: invalidFilter, extK: 0 });
+        equal(
+          response.status,
+          400,
+          `${name} rejects filter=${JSON.stringify(invalidFilter)} with HTTP 400`,
+        );
+        equal(
+          response.headers.get('Access-Control-Allow-Origin'),
+          '*',
+          `${name} malformed filter 400 includes CORS header`,
+        );
+        equal(observations.embeddingCalls, 0, `${name} skips embedding on malformed filter`);
+        equal(observations.pineconeQueries, [], `${name} skips Pinecone on malformed filter`);
+        equal(observations.opensearchSearches, [], `${name} skips OpenSearch on malformed filter`);
+      }
+    },
+  );
+}
+
+for (const name of ['esg_search', 'standard_search', 'textbook_search', 'patent_search'] as const) {
+  Deno.test(
+    `${name}: rejects malformed datefilter values with HTTP 400 and CORS before provider calls`,
+    async () => {
+      const invalidDateFilters = [
+        '2024',
+        ['2024'],
+        { publication_date: '2024' },
+        { publication_date: { gte: '0' } },
+        { publication_date: { gte: 200, lte: 100 } },
+        { publication_date: { unknown: 1 } },
+      ];
+
+      for (const invalidDateFilter of invalidDateFilters) {
+        resetObservations();
+        const response = await invoke(name, { datefilter: invalidDateFilter, extK: 0 });
+        equal(
+          response.status,
+          400,
+          `${name} rejects datefilter=${JSON.stringify(invalidDateFilter)} with HTTP 400`,
+        );
+        equal(
+          response.headers.get('Access-Control-Allow-Origin'),
+          '*',
+          `${name} malformed datefilter 400 includes CORS header`,
+        );
+        equal(observations.embeddingCalls, 0, `${name} skips embedding on malformed datefilter`);
+        equal(observations.pineconeQueries, [], `${name} skips Pinecone on malformed datefilter`);
+        equal(
+          observations.opensearchSearches,
+          [],
+          `${name} skips OpenSearch on malformed datefilter`,
+        );
+      }
+    },
+  );
+}
+
+Deno.test(
+  'buildOpenSearchFilters: throws RequestValidationError on non-array field filter values',
+  () => {
+    let caught: unknown;
+    try {
+      buildOpenSearchFilters({
+        filter: { country: 'Japan' } as unknown as SearchFilter,
+      });
+    } catch (error) {
+      caught = error;
+    }
+
+    assert(
+      caught instanceof RequestValidationError,
+      'buildOpenSearchFilters rejects non-array filter values with RequestValidationError',
     );
   },
 );

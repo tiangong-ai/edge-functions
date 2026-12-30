@@ -13,7 +13,7 @@ checkPaths:
   - Dockerfile
   - package.json
 lastReviewedAt: 2026-12-31
-lastReviewedCommit: 47db5495f01f17b9d09bf37d68c125ecf8ae89cf
+lastReviewedCommit: 6af68eb113a2ea930b9a27900aa52ad82910caba
 ---
 
 # Edge Function Architecture
@@ -24,7 +24,7 @@ The repository packages Supabase Edge Functions for TianGong AI search and gener
 
 ## Key Paths
 
-- `supabase/functions/_shared/**`: shared function utilities, including `_shared/search_helpers.ts` for OpenSearch/Pinecone filter construction, guarded adjacent-chunk `mget` expansion, and safe tag parsing across search endpoints.
+- `supabase/functions/_shared/**`: shared function utilities, including `_shared/search_helpers.ts` for strict `filter`/`datefilter` validation, OpenSearch/Pinecone filter construction, guarded adjacent-chunk `mget` expansion with per-document error propagation, and safe tag parsing across search endpoints (including `sci_search`).
 - `supabase/functions/*_search/**`: search endpoints, including ESG, science, KB course, education, reports, standards, patents, textbooks, Green Deal, internal content, and BigQuery-backed search.
 - `supabase/functions/info_extract/**`: information extraction endpoint.
 - `supabase/functions/question_generation/**`: question generation endpoint.
@@ -65,4 +65,4 @@ The isolated Crossref qualification harness imports the sibling `knowledge-base`
 
 The shared logger accepts `OPENSEARCH_LOG_INDEX_NAME`; unset or blank values retain `function_log`. Isolated qualification can direct synthetic logs to a separate index without changing production defaults or document fields. It caches and reuses the OpenSearch client by `(OPENSEARCH_REGION, OPENSEARCH_DOMAIN)` so repeated invocations avoid recreating clients while still honoring dynamic environment switches. Each `logInsert` call assigns one random UUID before invoking the SDK, so transport retries address the same document after a committed write loses its acknowledgement. Independent calls retain distinct IDs even when all five document fields match. The write remains asynchronous; supported Edge runtimes register its caught promise with `EdgeRuntime.waitUntil`, and errors log only their class name. This provides per-call retry idempotence, not HTTP-request deduplication or guaranteed delivery. Successful logging still requires bounded read-back evidence.
 
-Search and generation endpoints share `_shared/http_utils.ts` for uniform `corsHeaders` JSON responses and bounded request validation (`query`/`context`, `topK` in `1..100`, `extK` in `0..20`), and use `_shared/supabase_auth.ts` stateless request-scoped Supabase clients (`persistSession: false`, `autoRefreshToken: false`, per-user `Bearer` tokens for metadata queries) so concurrent requests within an isolate never share or overwrite session state.
+Search and generation endpoints share `_shared/http_utils.ts` for uniform `corsHeaders` JSON responses and bounded request validation (`query`/`context`, `topK` in `1..100`, `extK` in `0..20`), validate `filter` (and `datefilter` on date-filterable endpoints `sci_search`, `esg_search`, `standard_search`, `patent_search`, and `textbook_search`) via `_shared/search_helpers.ts` (rejecting non-object/non-array/malformed filter shapes with HTTP 400 while preserving intentional omission of empty field arrays), and use `_shared/supabase_auth.ts` stateless request-scoped Supabase clients (`persistSession: false`, `autoRefreshToken: false`, per-user `Bearer` tokens for metadata queries) so concurrent requests within an isolate never share or overwrite session state. `bigquery_search` executes a parameterized BigQuery query bounded by `@searchQuery`, `@maxResults`, and the fixed `_PARTITIONTIME` partition predicate, returning the query rows and propagating backend failures.

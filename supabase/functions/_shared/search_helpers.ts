@@ -1,3 +1,5 @@
+import { RequestValidationError } from './http_utils.ts';
+
 export type SearchFilter = { [field: string]: string[] };
 export type SearchDateFilter = { [field: string]: { gte?: number; lte?: number } };
 
@@ -23,6 +25,92 @@ export interface OpenSearchMgetClient {
   }>;
 }
 
+export function normalizeSearchFilter(rawFilter: unknown): SearchFilter | undefined {
+  if (rawFilter === undefined || rawFilter === null) {
+    return undefined;
+  }
+
+  if (typeof rawFilter !== 'object' || Array.isArray(rawFilter)) {
+    throw new RequestValidationError(
+      '`filter` must be a JSON object mapping field names to string arrays.',
+    );
+  }
+
+  const normalized: SearchFilter = {};
+  for (const [field, values] of Object.entries(rawFilter as Record<string, unknown>)) {
+    if (!Array.isArray(values)) {
+      throw new RequestValidationError(`\`filter.${field}\` must be an array of strings.`);
+    }
+    if (values.length === 0) {
+      continue;
+    }
+    if (!values.every((value): value is string => typeof value === 'string')) {
+      throw new RequestValidationError(`\`filter.${field}\` must contain only strings.`);
+    }
+    normalized[field] = [...values];
+  }
+
+  return Object.keys(normalized).length > 0 ? normalized : undefined;
+}
+
+export function normalizeSearchDateFilter(rawDateFilter: unknown): SearchDateFilter | undefined {
+  if (rawDateFilter === undefined || rawDateFilter === null) {
+    return undefined;
+  }
+
+  if (typeof rawDateFilter !== 'object' || Array.isArray(rawDateFilter)) {
+    throw new RequestValidationError(
+      '`datefilter` must be a JSON object mapping field names to `{ gte?, lte? }` bounds.',
+    );
+  }
+
+  const normalized: SearchDateFilter = {};
+  for (const [field, rawRange] of Object.entries(rawDateFilter as Record<string, unknown>)) {
+    if (!rawRange || typeof rawRange !== 'object' || Array.isArray(rawRange)) {
+      throw new RequestValidationError(
+        `\`datefilter.${field}\` must be an object with numeric \`gte\` and/or \`lte\` bounds.`,
+      );
+    }
+
+    const rangeObj = rawRange as Record<string, unknown>;
+    for (const key of Object.keys(rangeObj)) {
+      if (key !== 'gte' && key !== 'lte') {
+        throw new RequestValidationError(
+          `Unsupported bound \`${key}\` in \`datefilter.${field}\`.`,
+        );
+      }
+    }
+
+    const rangeCondition: { gte?: number; lte?: number } = {};
+    if (rangeObj.gte !== undefined && rangeObj.gte !== null) {
+      if (typeof rangeObj.gte !== 'number' || !Number.isFinite(rangeObj.gte)) {
+        throw new RequestValidationError(`\`datefilter.${field}.gte\` must be a finite number.`);
+      }
+      rangeCondition.gte = rangeObj.gte;
+    }
+    if (rangeObj.lte !== undefined && rangeObj.lte !== null) {
+      if (typeof rangeObj.lte !== 'number' || !Number.isFinite(rangeObj.lte)) {
+        throw new RequestValidationError(`\`datefilter.${field}.lte\` must be a finite number.`);
+      }
+      rangeCondition.lte = rangeObj.lte;
+    }
+    if (
+      rangeCondition.gte !== undefined &&
+      rangeCondition.lte !== undefined &&
+      rangeCondition.gte > rangeCondition.lte
+    ) {
+      throw new RequestValidationError(
+        `\`datefilter.${field}.gte\` must be less than or equal to \`lte\`.`,
+      );
+    }
+    if (rangeCondition.gte !== undefined || rangeCondition.lte !== undefined) {
+      normalized[field] = rangeCondition;
+    }
+  }
+
+  return Object.keys(normalized).length > 0 ? normalized : undefined;
+}
+
 export function buildOpenSearchFilters(options: {
   recIds?: string[];
   filter?: SearchFilter;
@@ -34,30 +122,17 @@ export function buildOpenSearchFilters(options: {
     filters.push({ terms: { rec_id: options.recIds } });
   }
 
-  if (options.filter) {
-    for (const [field, values] of Object.entries(options.filter)) {
-      if (!Array.isArray(values) || values.length === 0) {
-        continue;
-      }
+  const normalizedFilter = normalizeSearchFilter(options.filter);
+  if (normalizedFilter) {
+    for (const [field, values] of Object.entries(normalizedFilter)) {
       filters.push({ terms: { [field]: values } });
     }
   }
 
-  if (options.datefilter) {
-    for (const [field, range] of Object.entries(options.datefilter)) {
-      if (!range) {
-        continue;
-      }
-      const rangeCondition: { gte?: number; lte?: number } = {};
-      if (range.gte !== undefined) {
-        rangeCondition.gte = range.gte;
-      }
-      if (range.lte !== undefined) {
-        rangeCondition.lte = range.lte;
-      }
-      if (rangeCondition.gte !== undefined || rangeCondition.lte !== undefined) {
-        filters.push({ range: { [field]: rangeCondition } });
-      }
+  const normalizedDateFilter = normalizeSearchDateFilter(options.datefilter);
+  if (normalizedDateFilter) {
+    for (const [field, range] of Object.entries(normalizedDateFilter)) {
+      filters.push({ range: { [field]: range } });
     }
   }
 
@@ -71,7 +146,10 @@ export function filterToPCQuery(filters: OpenSearchFilterClause[]): PineconeFilt
 
     if (item.terms) {
       for (const [field, values] of Object.entries(item.terms)) {
-        if (!Array.isArray(values) || values.length === 0) {
+        if (!Array.isArray(values)) {
+          throw new RequestValidationError(`\`filter.${field}\` must be an array of strings.`);
+        }
+        if (values.length === 0) {
           continue;
         }
         conditions.push({

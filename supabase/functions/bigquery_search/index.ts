@@ -35,29 +35,31 @@ const emailAuthCache = createEmailAuthCache(redis, {
   enabled: Deno.env.get('EMAIL_AUTH_L1_ENABLED')?.trim().toLowerCase() !== 'false',
 });
 
-const search = async (query: string, limit: number = 3) => {
-  try {
-    // console.log('Searching:', query);
-    // console.log(bigquery_credentials);
-    const bigquery = new BigQuery({ credentials: bigquery_credentials });
+const search = async (searchQuery: string, limit: number = 5) => {
+  const bigquery = new BigQuery({ credentials: bigquery_credentials });
 
-    const query = `SELECT * FROM \`gdelt-bq.gdeltv2.events_partitioned\` WHERE TIMESTAMP_TRUNC(_PARTITIONTIME, DAY) = TIMESTAMP("2025-03-24") LIMIT 1000`;
+  const sql = `SELECT * FROM \`gdelt-bq.gdeltv2.events_partitioned\`
+WHERE TIMESTAMP_TRUNC(_PARTITIONTIME, DAY) = TIMESTAMP("2025-03-24")
+  AND (
+    STRPOS(LOWER(COALESCE(Actor1Name, '')), LOWER(@searchQuery)) > 0
+    OR STRPOS(LOWER(COALESCE(Actor2Name, '')), LOWER(@searchQuery)) > 0
+    OR STRPOS(LOWER(COALESCE(ActionGeo_FullName, '')), LOWER(@searchQuery)) > 0
+    OR STRPOS(LOWER(COALESCE(SOURCEURL, '')), LOWER(@searchQuery)) > 0
+  )
+LIMIT @maxResults`;
 
-    const options = {
-      query: query,
-      location: 'US',
-    };
+  const options = {
+    query: sql,
+    params: {
+      searchQuery,
+      maxResults: limit,
+    },
+    location: 'US',
+  };
 
-    const [job] = await bigquery.createQueryJob(options);
-    console.log(`Job ${job.id} started.`);
-
-    const [rows] = await job.getQueryResults();
-    console.log('Rows:');
-    rows.forEach((row) => console.log(row));
-  } catch (error) {
-    console.error('Search error:', error);
-    return [];
-  }
+  const [job] = await bigquery.createQueryJob(options);
+  const [rows] = await job.getQueryResults();
+  return Array.isArray(rows) ? rows : [];
 };
 
 Deno.serve(async (req) => {
@@ -126,5 +128,5 @@ Deno.serve(async (req) => {
   const result = await search(query, maxResults);
   // console.log(result);
 
-  return jsonResponse(result ?? []);
+  return jsonResponse(result);
 });
