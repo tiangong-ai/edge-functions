@@ -50,12 +50,17 @@ jobs:
       - name: Offline handler and email-log contracts
         run: >-
           deno test --no-config --import-map scripts/fixtures/email_auth/import_map.json --allow-env --allow-read=supabase/functions,scripts/fixtures/email_auth --deny-net scripts/email_auth_callers_test.ts
+      - name: Typecheck production edge function entrypoints
+        run: deno check --no-lock --config supabase/functions/deno.json supabase/functions/*/index.ts
       - name: Offline sci_search adjacent-chunk extension contracts
         run: >-
           deno test --no-config --import-map scripts/fixtures/email_auth/import_map.json --allow-env --allow-read=supabase/functions,scripts/fixtures/email_auth --deny-net scripts/sci_search_test.ts
       - name: Offline search filter, metadata, and adjacent-chunk contracts
         run: >-
           deno test --no-config --import-map scripts/fixtures/search_contracts/import_map.json --allow-env --allow-read=supabase/functions,scripts/fixtures --deny-net scripts/search_contracts_test.ts
+      - name: Offline CORS, validation, stateless session, and log-client reuse contracts
+        run: >-
+          deno test --no-config --import-map scripts/fixtures/batch2/import_map.json --allow-env --allow-read=supabase/functions,scripts/fixtures --deny-net scripts/batch2_hardening_test.ts
 
       - name: Isolated log routing contract
         run: >-

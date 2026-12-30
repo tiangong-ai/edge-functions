@@ -5,7 +5,7 @@ import { defaultProvider } from '@aws-sdk/credential-provider-node';
 import { Client } from '@opensearch-project/opensearch';
 import { AwsSigv4Signer } from '@opensearch-project/opensearch/aws';
 import { Pinecone } from '@pinecone-database/pinecone';
-import { createClient, SupabaseClient } from '@supabase/supabase-js@2';
+import { SupabaseClient } from '@supabase/supabase-js@2';
 import { Redis } from '@upstash/redis';
 import { corsHeaders } from '../_shared/cors.ts';
 import decodeApiKey from '../_shared/decode_api_key.ts';
@@ -16,9 +16,18 @@ import {
 } from '../_shared/document_synonyms.ts';
 import { createEmailAuthCache } from '../_shared/email_auth_cache.ts';
 import generateQuery from '../_shared/generate_query_en.ts';
+import {
+  jsonResponse,
+  MAX_EXT_K,
+  MAX_TOP_K,
+  normalizeBoundedInteger,
+  normalizeRequiredString,
+  parseJsonObject,
+  RequestValidationError,
+} from '../_shared/http_utils.ts';
 import { generateEmbedding } from '../_shared/openai_embedding.ts';
 import { buildLexicalQueryCandidates } from '../_shared/search_query_utils.ts';
-import supabaseAuth from '../_shared/supabase_auth.ts';
+import { authenticateUserSession } from '../_shared/supabase_auth.ts';
 import logInsert from '../_shared/supabase_function_log.ts';
 
 const openai_embedding_model = Deno.env.get('OPENAI_EMBEDDING_MODEL') ?? '';
@@ -53,8 +62,6 @@ const opensearchClient = new Client({
   }),
   node: opensearch_domain,
 });
-
-const supabase = createClient(supabase_url, supabase_publishable_key);
 
 const redis = new Redis({
   url: redis_url,
@@ -172,10 +179,9 @@ interface Document {
 }
 
 const search = async (
-  supabase: SupabaseClient,
+  userSupabase: SupabaseClient | null,
   email: string,
   password: string,
-  first_login: boolean,
   semantic_query: string,
   full_text_query: string[],
   topK: number,
@@ -412,12 +418,22 @@ const search = async (
   // console.log(uniqueIds);
 
   if (getMeta) {
-    if (!first_login) {
-      await supabaseAuth(supabase, email, password);
+    let metadataClient = userSupabase;
+    if (!metadataClient) {
+      const authResult = await authenticateUserSession(
+        supabase_url,
+        supabase_publishable_key,
+        email,
+        password,
+      );
+      if (!authResult.ok) {
+        return authResult.response;
+      }
+      metadataClient = authResult.client;
       // console.log('Re-authenticated');
     }
 
-    const pgResponse = await getMetadata(supabase, Array.from(uniqueIds));
+    const pgResponse = await getMetadata(metadataClient, Array.from(uniqueIds));
     const docList = combinedDocs.map((doc) => {
       const record = pgResponse?.find((r: { doi: string }) => r.doi === doc.id);
       // console.log(record);
@@ -476,30 +492,77 @@ Deno.serve(async (req) => {
     }
   }
 
-  let first_login = false;
+  let userSupabase: SupabaseClient | null = null;
 
   if (!emailAuthCache.isAllowed(email) && !(await emailAuthCache.exists(email))) {
-    const authResponse = await supabaseAuth(supabase, email, password);
-    if (authResponse.status !== 200) {
-      return authResponse;
+    const authResult = await authenticateUserSession(
+      supabase_url,
+      supabase_publishable_key,
+      email,
+      password,
+    );
+    if (!authResult.ok) {
+      return authResult.response;
     } else {
       await emailAuthCache.recordSuccessfulLogin(email);
-      first_login = true;
+      userSupabase = authResult.client;
     }
   }
 
-  const { query, filter, datefilter, topK = 5, extK = 0, getMeta = true } = await req.json();
+  let query: string;
+  let filter: FilterType | undefined;
+  let datefilter: DateFilterType | undefined;
+  let topK: number;
+  let extK: number;
+  let getMeta: boolean;
+
+  try {
+    const body = await parseJsonObject(req);
+    query = normalizeRequiredString(body.query, 'query');
+    filter = body.filter as FilterType | undefined;
+    datefilter = body.datefilter as DateFilterType | undefined;
+    topK = normalizeBoundedInteger(body.topK, {
+      defaultValue: 5,
+      min: 1,
+      max: MAX_TOP_K,
+      fieldName: 'topK',
+    });
+    extK = normalizeBoundedInteger(body.extK, {
+      defaultValue: 0,
+      min: 0,
+      max: MAX_EXT_K,
+      fieldName: 'extK',
+    });
+    getMeta = body.getMeta === undefined ? true : Boolean(body.getMeta);
+  } catch (error) {
+    if (error instanceof RequestValidationError) {
+      return jsonResponse({ error: error.message }, { status: 400 });
+    }
+    throw error;
+  }
   // console.log(query, filter);
+
+  if (getMeta && !userSupabase) {
+    const authResult = await authenticateUserSession(
+      supabase_url,
+      supabase_publishable_key,
+      email,
+      password,
+    );
+    if (!authResult.ok) {
+      return authResult.response;
+    }
+    userSupabase = authResult.client;
+  }
 
   logInsert(email, Date.now(), 'sci_search', topK, extK);
 
   const res = await generateQuery(query);
 
   const result = await search(
-    supabase,
+    userSupabase,
     email,
     password,
-    first_login,
     res.semantic_query,
     buildLexicalQueryCandidates(res),
     topK,
@@ -510,7 +573,9 @@ Deno.serve(async (req) => {
   );
   // console.log(result);
 
-  return new Response(JSON.stringify(result), {
-    headers: { 'Content-Type': 'application/json' },
-  });
+  if (result instanceof Response) {
+    return result;
+  }
+
+  return jsonResponse(result);
 });

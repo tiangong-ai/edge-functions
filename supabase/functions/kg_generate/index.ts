@@ -1,10 +1,15 @@
 // Setup type definitions for built-in Supabase Runtime APIs
 import '@supabase/functions-js/edge-runtime.d.ts';
 
-import { createClient } from '@supabase/supabase-js@2';
 import { corsHeaders } from '../_shared/cors.ts';
+import {
+  jsonResponse,
+  normalizeRequiredString,
+  parseJsonObject,
+  RequestValidationError,
+} from '../_shared/http_utils.ts';
 import { generateKnowledgeGraph } from '../_shared/openai_generation.ts';
-import supabaseAuth from '../_shared/supabase_auth.ts';
+import supabaseAuth, { createStatelessSupabaseClient } from '../_shared/supabase_auth.ts';
 import logInsert from '../_shared/supabase_function_log.ts';
 
 const supabase_url = Deno.env.get('REMOTE_SUPABASE_URL') ?? Deno.env.get('SUPABASE_URL') ?? '';
@@ -16,7 +21,7 @@ Deno.serve(async (req) => {
     return new Response('ok', { headers: corsHeaders });
   }
   // Get the session or user object
-  const supabase = createClient(supabase_url, supabase_publishable_key);
+  const supabase = createStatelessSupabaseClient(supabase_url, supabase_publishable_key);
   const authResponse = await supabaseAuth(
     supabase,
     req.headers.get('email') ?? '',
@@ -26,10 +31,21 @@ Deno.serve(async (req) => {
     return authResponse;
   }
 
-  const { question = ' ', context } = await req.json();
+  let question: string;
+  let context: string;
+
+  try {
+    const body = await parseJsonObject(req);
+    context = normalizeRequiredString(body.context, 'context');
+    question = typeof body.question === 'string' ? body.question : ' ';
+  } catch (error) {
+    if (error instanceof RequestValidationError) {
+      return jsonResponse({ error: error.message }, { status: 400 });
+    }
+    throw error;
+  }
+
   logInsert(req.headers.get('email') ?? '', Date.now(), 'kg_generate');
   const result = await generateKnowledgeGraph(context, question);
-  return new Response(JSON.stringify(result), {
-    headers: { 'Content-Type': 'application/json' },
-  });
+  return jsonResponse(result);
 });

@@ -2,13 +2,20 @@
 import '@supabase/functions-js/edge-runtime.d.ts';
 
 import { BigQuery } from '@google-cloud/bigquery';
-import { createClient } from '@supabase/supabase-js@2';
 import { Redis } from '@upstash/redis';
 
 import { corsHeaders } from '../_shared/cors.ts';
 import decodeApiKey from '../_shared/decode_api_key.ts';
 import { createEmailAuthCache } from '../_shared/email_auth_cache.ts';
-import supabaseAuth from '../_shared/supabase_auth.ts';
+import {
+  jsonResponse,
+  MAX_TOP_K,
+  normalizeBoundedInteger,
+  normalizeRequiredString,
+  parseJsonObject,
+  RequestValidationError,
+} from '../_shared/http_utils.ts';
+import supabaseAuth, { createStatelessSupabaseClient } from '../_shared/supabase_auth.ts';
 
 const supabase_url = Deno.env.get('REMOTE_SUPABASE_URL') ?? Deno.env.get('SUPABASE_URL') ?? '';
 const supabase_publishable_key =
@@ -18,8 +25,6 @@ const redis_url = Deno.env.get('UPSTASH_REDIS_URL') ?? '';
 const redis_token = Deno.env.get('UPSTASH_REDIS_TOKEN') ?? '';
 
 const bigquery_credentials = JSON.parse(atob(Deno.env.get('BIGQUERY_KEY') ?? ''));
-
-const supabase = createClient(supabase_url, supabase_publishable_key);
 
 const redis = new Redis({
   url: redis_url,
@@ -83,7 +88,11 @@ Deno.serve(async (req) => {
   // let first_login = false;
 
   if (!emailAuthCache.isAllowed(email) && !(await emailAuthCache.exists(email))) {
-    const authResponse = await supabaseAuth(supabase, email, password);
+    const authResponse = await supabaseAuth(
+      createStatelessSupabaseClient(supabase_url, supabase_publishable_key),
+      email,
+      password,
+    );
     if (authResponse.status !== 200) {
       return authResponse;
     } else {
@@ -92,7 +101,24 @@ Deno.serve(async (req) => {
     }
   }
 
-  const { query, maxResults = 5 } = await req.json();
+  let query: string;
+  let maxResults: number;
+
+  try {
+    const body = await parseJsonObject(req);
+    query = normalizeRequiredString(body.query, 'query');
+    maxResults = normalizeBoundedInteger(body.maxResults, {
+      defaultValue: 5,
+      min: 1,
+      max: MAX_TOP_K,
+      fieldName: 'maxResults',
+    });
+  } catch (error) {
+    if (error instanceof RequestValidationError) {
+      return jsonResponse({ error: error.message }, { status: 400 });
+    }
+    throw error;
+  }
   // console.log(query, maxResults);
 
   // logInsert(email, Date.now(), 'bigquery_search', maxResults);
@@ -100,5 +126,5 @@ Deno.serve(async (req) => {
   const result = await search(query, maxResults);
   // console.log(result);
 
-  return new Response(JSON.stringify(result), { headers: { 'Content-Type': 'application/json' } });
+  return jsonResponse(result ?? []);
 });
