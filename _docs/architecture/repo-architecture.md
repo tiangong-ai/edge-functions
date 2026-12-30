@@ -13,7 +13,7 @@ checkPaths:
   - Dockerfile
   - package.json
 lastReviewedAt: 2026-12-31
-lastReviewedCommit: 71a43f8edf280b0051b0c5fe41dac11f6dac87c7
+lastReviewedCommit: 47db5495f01f17b9d09bf37d68c125ecf8ae89cf
 ---
 
 # Edge Function Architecture
@@ -63,4 +63,6 @@ Successful password validation creates a missing Redis marker with `SET email va
 
 The isolated Crossref qualification harness imports the sibling `knowledge-base` collector and copies sources from `agent-skills`, falling back independently to the legacy `TianGong-AI-KB` and `skills` workspace directory names. This source discovery does not change deployed Edge Function dependencies or configuration.
 
-The shared logger accepts `OPENSEARCH_LOG_INDEX_NAME`; unset or blank values retain `function_log`. Isolated qualification can direct synthetic logs to a separate index without changing production defaults or document fields. Each `logInsert` call assigns one random UUID before invoking the SDK, so transport retries address the same document after a committed write loses its acknowledgement. Independent calls retain distinct IDs even when all five document fields match. The write remains asynchronous; supported Edge runtimes register its caught promise with `EdgeRuntime.waitUntil`, and errors log only their class name. This provides per-call retry idempotence, not HTTP-request deduplication or guaranteed delivery. Successful logging still requires bounded read-back evidence.
+The shared logger accepts `OPENSEARCH_LOG_INDEX_NAME`; unset or blank values retain `function_log`. Isolated qualification can direct synthetic logs to a separate index without changing production defaults or document fields. It caches and reuses the OpenSearch client by `(OPENSEARCH_REGION, OPENSEARCH_DOMAIN)` so repeated invocations avoid recreating clients while still honoring dynamic environment switches. Each `logInsert` call assigns one random UUID before invoking the SDK, so transport retries address the same document after a committed write loses its acknowledgement. Independent calls retain distinct IDs even when all five document fields match. The write remains asynchronous; supported Edge runtimes register its caught promise with `EdgeRuntime.waitUntil`, and errors log only their class name. This provides per-call retry idempotence, not HTTP-request deduplication or guaranteed delivery. Successful logging still requires bounded read-back evidence.
+
+Search and generation endpoints share `_shared/http_utils.ts` for uniform `corsHeaders` JSON responses and bounded request validation (`query`/`context`, `topK` in `1..100`, `extK` in `0..20`), and use `_shared/supabase_auth.ts` stateless request-scoped Supabase clients (`persistSession: false`, `autoRefreshToken: false`, per-user `Bearer` tokens for metadata queries) so concurrent requests within an isolate never share or overwrite session state.

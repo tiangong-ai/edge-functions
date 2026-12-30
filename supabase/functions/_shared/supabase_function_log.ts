@@ -5,6 +5,31 @@ import { defaultProvider } from '@aws-sdk/credential-provider-node';
 import { Client } from '@opensearch-project/opensearch';
 import { AwsSigv4Signer } from '@opensearch-project/opensearch/aws';
 
+let cachedClientKey: string | null = null;
+let cachedOpenSearchClient: Client | null = null;
+
+function getOpenSearchLogClient(region: string, domain: string): Client {
+  const key = `${region}\0${domain}`;
+  if (cachedOpenSearchClient && cachedClientKey === key) {
+    return cachedOpenSearchClient;
+  }
+
+  cachedOpenSearchClient = new Client({
+    ...AwsSigv4Signer({
+      region,
+      service: 'aoss',
+
+      getCredentials: () => {
+        const credentialsProvider = defaultProvider();
+        return credentialsProvider();
+      },
+    }),
+    node: domain,
+  });
+  cachedClientKey = key;
+  return cachedOpenSearchClient;
+}
+
 function logInsert(
   email: string,
   invoked_at: number,
@@ -16,18 +41,7 @@ function logInsert(
   const opensearch_domain = Deno.env.get('OPENSEARCH_DOMAIN') ?? '';
   const log_index_name = Deno.env.get('OPENSEARCH_LOG_INDEX_NAME')?.trim() || 'function_log';
 
-  const opensearchClient = new Client({
-    ...AwsSigv4Signer({
-      region: opensearch_region,
-      service: 'aoss',
-
-      getCredentials: () => {
-        const credentialsProvider = defaultProvider();
-        return credentialsProvider();
-      },
-    }),
-    node: opensearch_domain,
-  });
+  const opensearchClient = getOpenSearchLogClient(opensearch_region, opensearch_domain);
 
   const document = {
     email,

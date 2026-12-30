@@ -13,7 +13,7 @@ checkPaths:
   - .github/workflows/docpact.yml
   - _docs/**
 lastReviewedAt: 2026-12-31
-lastReviewedCommit: 71a43f8edf280b0051b0c5fe41dac11f6dac87c7
+lastReviewedCommit: 47db5495f01f17b9d09bf37d68c125ecf8ae89cf
 ---
 
 # Edge Function Documentation Standards

@@ -16,6 +16,13 @@ import {
 } from '../_shared/document_synonyms.ts';
 import { createEmailAuthCache } from '../_shared/email_auth_cache.ts';
 import generateQuery from '../_shared/generate_query.ts';
+import {
+  jsonResponse,
+  MAX_EXT_K,
+  MAX_TOP_K,
+  normalizeBoundedInteger,
+  RequestValidationError,
+} from '../_shared/http_utils.ts';
 import { generateEmbedding } from '../_shared/openai_embedding.ts';
 import { fetchExtendedOpenSearchDocs } from '../_shared/search_helpers.ts';
 import { buildLexicalQueryCandidates } from '../_shared/search_query_utils.ts';
@@ -79,8 +86,6 @@ function createSupabaseClient(accessToken?: string) {
   );
 }
 
-const supabase = createSupabaseClient();
-
 const redis = new Redis({
   url: redis_url,
   token: redis_token,
@@ -123,21 +128,6 @@ interface FilterOption {
 type UserScopedEduMetaAuthResult =
   | { ok: true; client: ReturnType<typeof createSupabaseClient> }
   | { ok: false; response: Response };
-
-class RequestValidationError extends Error {}
-
-function jsonResponse(body: unknown, init: ResponseInit = {}) {
-  const headers = new Headers(init.headers);
-  for (const [key, value] of Object.entries(corsHeaders)) {
-    headers.set(key, value);
-  }
-  headers.set('Content-Type', 'application/json');
-
-  return new Response(JSON.stringify(body), {
-    ...init,
-    headers,
-  });
-}
 
 function isEduFilterField(value: string): value is EduFilterField {
   return EDU_FILTER_FIELDS.includes(value as EduFilterField);
@@ -384,23 +374,6 @@ function normalizeRequiredQuery(rawQuery: unknown): string {
   }
 
   return rawQuery.trim();
-}
-
-function normalizeNonNegativeInteger(
-  rawValue: unknown,
-  defaultValue: number,
-  fieldName: string,
-): number {
-  if (rawValue === undefined || rawValue === null) {
-    return defaultValue;
-  }
-
-  const value = typeof rawValue === 'number' ? rawValue : Number(String(rawValue).trim());
-  if (!Number.isInteger(value) || value < 0) {
-    throw new RequestValidationError(`\`${fieldName}\` must be a non-negative integer.`);
-  }
-
-  return value;
 }
 
 async function createUserScopedEduMetaClient(
@@ -742,7 +715,7 @@ Deno.serve(async (req) => {
   // let first_login = false;
 
   if (!emailAuthCache.isAllowed(email) && !(await emailAuthCache.exists(email))) {
-    const authResponse = await supabaseAuth(supabase, email, password);
+    const authResponse = await supabaseAuth(createSupabaseClient(), email, password);
     if (authResponse.status !== 200) {
       return authResponse;
     } else {
@@ -759,8 +732,18 @@ Deno.serve(async (req) => {
   try {
     query = normalizeRequiredQuery(body.query);
     filter = normalizeSearchFilter(body.filter);
-    topK = normalizeNonNegativeInteger(body.topK, 5, 'topK');
-    extK = normalizeNonNegativeInteger(body.extK, 0, 'extK');
+    topK = normalizeBoundedInteger(body.topK, {
+      defaultValue: 5,
+      min: 1,
+      max: MAX_TOP_K,
+      fieldName: 'topK',
+    });
+    extK = normalizeBoundedInteger(body.extK, {
+      defaultValue: 0,
+      min: 0,
+      max: MAX_EXT_K,
+      fieldName: 'extK',
+    });
   } catch (error) {
     if (error instanceof RequestValidationError) {
       return jsonResponse({ error: error.message }, { status: 400 });
