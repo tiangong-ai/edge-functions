@@ -12,8 +12,8 @@ checkPaths:
   - supabase/config.toml
   - Dockerfile
   - package.json
-lastReviewedAt: 2026-12-30
-lastReviewedCommit: 4ef643da900ab1faf5eaaaa9c27b27f0343a159a
+lastReviewedAt: 2026-12-31
+lastReviewedCommit: 71a43f8edf280b0051b0c5fe41dac11f6dac87c7
 ---
 
 # Edge Function Architecture
@@ -24,7 +24,7 @@ The repository packages Supabase Edge Functions for TianGong AI search and gener
 
 ## Key Paths
 
-- `supabase/functions/_shared/**`: shared function utilities.
+- `supabase/functions/_shared/**`: shared function utilities, including `_shared/search_helpers.ts` for OpenSearch/Pinecone filter construction, guarded adjacent-chunk `mget` expansion, and safe tag parsing across search endpoints.
 - `supabase/functions/*_search/**`: search endpoints, including ESG, science, KB course, education, reports, standards, patents, textbooks, Green Deal, internal content, and BigQuery-backed search.
 - `supabase/functions/info_extract/**`: information extraction endpoint.
 - `supabase/functions/question_generation/**`: question generation endpoint.

@@ -16,8 +16,8 @@ checkPaths:
   - .env.example
   - supabase/**
   - test.example.http
-lastReviewedAt: 2026-12-30
-lastReviewedCommit: 4ef643da900ab1faf5eaaaa9c27b27f0343a159a
+lastReviewedAt: 2026-12-31
+lastReviewedCommit: 71a43f8edf280b0051b0c5fe41dac11f6dac87c7
 ---
 
 # TianGong-AI-Edge-Functions

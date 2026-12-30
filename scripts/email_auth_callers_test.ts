@@ -121,20 +121,8 @@ function checkLog(name: FunctionName, email: string, topK = 5, extK = 0) {
 }
 
 async function authorized(name: FunctionName, result: Response | Promise<Response>) {
-  try {
-    const response = await result;
-    equal(response.status, 200, 'Authorized request reaches search');
-  } catch (error) {
-    // The existing patent endpoint throws for zero results. Keep that downstream
-    // behavior visible; authorization/logging assertions below still run.
-    if (
-      name !== 'patent_search' ||
-      !(error instanceof Error) ||
-      error.message !== 'Record not found'
-    ) {
-      throw error;
-    }
-  }
+  const response = await result;
+  equal(response.status, 200, `${name}: authorized request reaches search`);
 }
 
 for (const name of functions) {

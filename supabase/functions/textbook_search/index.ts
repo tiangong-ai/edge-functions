@@ -9,14 +9,23 @@ import { createClient } from '@supabase/supabase-js@2';
 import { Redis } from '@upstash/redis';
 import { corsHeaders } from '../_shared/cors.ts';
 import decodeApiKey from '../_shared/decode_api_key.ts';
-import { createEmailAuthCache } from '../_shared/email_auth_cache.ts';
 import {
   extractSynonymTerms,
   mergeSynonymTerms,
   prependSynonymsToText,
 } from '../_shared/document_synonyms.ts';
+import { createEmailAuthCache } from '../_shared/email_auth_cache.ts';
 import generateQuery from '../_shared/generate_query.ts';
 import { generateEmbedding } from '../_shared/openai_embedding.ts';
+import {
+  buildOpenSearchFilters,
+  buildOpenSearchSearchBody,
+  fetchExtendedOpenSearchDocs,
+  filterToPCQuery,
+  PineconeFilter,
+  SearchDateFilter,
+  SearchFilter,
+} from '../_shared/search_helpers.ts';
 import { buildLexicalQueryCandidates } from '../_shared/search_query_utils.ts';
 import supabaseAuth from '../_shared/supabase_auth.ts';
 import logInsert from '../_shared/supabase_function_log.ts';
@@ -25,7 +34,7 @@ const openai_embedding_model = Deno.env.get('OPENAI_EMBEDDING_MODEL') ?? '';
 
 const pinecone_api_key = Deno.env.get('PINECONE_API_KEY_US_EAST_1') ?? '';
 const pinecone_index_name = Deno.env.get('PINECONE_INDEX_NAME') ?? '';
-const pinecone_namespace_esg = Deno.env.get('PINECONE_NAMESPACE_TEXTBOOK') ?? '';
+const pinecone_namespace_textbook = Deno.env.get('PINECONE_NAMESPACE_TEXTBOOK') ?? '';
 
 const opensearch_region = Deno.env.get('OPENSEARCH_REGION') ?? '';
 const opensearch_domain = Deno.env.get('OPENSEARCH_DOMAIN') ?? '';
@@ -73,67 +82,6 @@ function formatTimestampToDate(timestamp: number): string {
   return `${year}-${month}-${day}`;
 }
 
-type FilterType = { [field: string]: string[] };
-type DateFilterType = { [field: string]: { gte?: number; lte?: number } };
-type FiltersItem = {
-  terms?: { [field: string]: string[] };
-  range?: { [field: string]: { gte?: number; lte?: number } };
-};
-type FiltersType = FiltersItem[];
-
-type PCFilter = {
-  $and: Array<{ [field: string]: { $in?: string[]; $gte?: number; $lte?: number } }>;
-};
-
-function filterToPCQuery(filters: FiltersType): PCFilter {
-  const andConditions = filters.flatMap((item) => {
-    const conditions: Array<{ [field: string]: { $in?: string[]; $gte?: number; $lte?: number } }> =
-      [];
-
-    if (item.terms) {
-      for (const field in item.terms) {
-        conditions.push({
-          [field]: {
-            $in: item.terms[field],
-          },
-        });
-      }
-    }
-
-    if (item.range) {
-      for (const field in item.range) {
-        const rangeConditions: { $gte?: number; $lte?: number } = {};
-        if (item.range[field].gte) {
-          rangeConditions.$gte = item.range[field].gte;
-        }
-        if (item.range[field].lte) {
-          rangeConditions.$lte = item.range[field].lte;
-        }
-        conditions.push({
-          [field]: rangeConditions,
-        });
-      }
-    }
-    return conditions;
-  });
-
-  return {
-    $and: andConditions,
-  };
-}
-
-function getIdRange(id: string, extK: number): Set<string> {
-  const idRange = new Set<string>();
-  const match = id.match(/_(\d+)$/);
-  if (match) {
-    const baseId = parseInt(match[1], 10);
-    for (let i = Math.max(0, baseId - extK); i <= baseId + extK; i++) {
-      idRange.add(`${id.substring(0, id.lastIndexOf('_') + 1)}${i}`);
-    }
-  }
-  return idRange;
-}
-
 interface Document {
   sort_id: number;
   id: string;
@@ -151,8 +99,8 @@ const search = async (
   full_text_query: string[],
   topK: number,
   extK: number,
-  filter?: FilterType,
-  datefilter?: DateFilterType,
+  filter?: SearchFilter,
+  datefilter?: SearchDateFilter,
 ) => {
   // console.log(full_text_query, topK, filter);
 
@@ -162,41 +110,10 @@ const search = async (
 
   // console.log(filter);
 
-  const filters = [];
-
-  if (filter || datefilter) {
-    const filtersArray: Array<{ terms?: typeof filter; range?: typeof datefilter }> = [];
-    if (filter) {
-      filtersArray.push({ terms: filter });
-    }
-    if (datefilter) {
-      filtersArray.push({ range: datefilter });
-    }
-    filters.push(...filtersArray);
-  }
+  const filters = buildOpenSearchFilters({ filter, datefilter });
   // console.log(filters);
 
-  const body = {
-    query: filters
-      ? {
-          bool: {
-            should: full_text_query.map((query) => ({
-              match: { text: query },
-            })),
-            minimum_should_match: 1,
-            filter: filters,
-          },
-        }
-      : {
-          bool: {
-            should: full_text_query.map((query) => ({
-              match: { text: query },
-            })),
-            minimum_should_match: 1,
-          },
-        },
-    size: topK,
-  };
+  const body = buildOpenSearchSearchBody(full_text_query, topK, filters);
 
   // console.log(body);
   // console.log(body.query.bool.filter);
@@ -206,7 +123,7 @@ const search = async (
     topK: number;
     includeMetadata: boolean;
     includeValues: boolean;
-    filter?: PCFilter;
+    filter?: PineconeFilter;
   }
 
   const queryOptions: QueryOptions = {
@@ -216,14 +133,15 @@ const search = async (
     includeValues: false,
   };
 
-  if (filters) {
-    queryOptions.filter = filterToPCQuery(filters);
+  const pcFilter = filterToPCQuery(filters);
+  if (pcFilter) {
+    queryOptions.filter = pcFilter;
   }
 
   // console.log(queryOptions.filter);
 
   const [pineconeResponse, fulltextResponse] = await Promise.all([
-    index.namespace(pinecone_namespace_esg).query(queryOptions),
+    index.namespace(pinecone_namespace_textbook).query(queryOptions),
     opensearchClient.search({
       index: opensearch_index_name,
       body: body,
@@ -254,7 +172,7 @@ const search = async (
         text: metadata.text,
         synonyms: extractSynonymTerms(metadata),
         title: metadata.title,
-        author: metadata.company_name,
+        author: metadata.author ?? metadata.company_name,
         publication_date: metadata.publication_date,
       });
     }
@@ -286,45 +204,11 @@ const search = async (
   }
 
   if (extK > 0) {
-    const extend_ids = new Set<string>();
-    for (const id of id_set) {
-      const idRange = getIdRange(id, extK);
-      for (const id of idRange) {
-        extend_ids.add(id);
-      }
-    }
-
-    for (const id of id_set) {
-      extend_ids.delete(id);
-    }
-
-    const extFulltextResponse = await opensearchClient.mget({
-      index: opensearch_index_name,
-      body: {
-        ids: [...extend_ids],
-      },
-    });
-
-    const filteredResponse = (extFulltextResponse.body.docs as unknown[]).filter(
-      (
-        doc: unknown,
-      ): doc is {
-        _id: string;
-        _source: Record<string, any>;
-        found: true;
-      } => {
-        if (!doc || typeof doc !== 'object') {
-          return false;
-        }
-
-        const record = doc as Record<string, unknown>;
-        return (
-          record.found === true &&
-          typeof record._id === 'string' &&
-          !!record._source &&
-          typeof record._source === 'object'
-        );
-      },
+    const filteredResponse = await fetchExtendedOpenSearchDocs(
+      opensearchClient,
+      opensearch_index_name,
+      id_set,
+      extK,
     );
     // console.log(filteredResponse);
 
