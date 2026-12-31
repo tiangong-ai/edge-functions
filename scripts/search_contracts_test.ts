@@ -28,7 +28,7 @@ const adjacentSearchFunctions = [
   'internal_search',
 ] as const;
 
-const allTestedFunctions = [...adjacentSearchFunctions, 'patent_search'] as const;
+const allTestedFunctions = [...adjacentSearchFunctions] as const;
 type FunctionName = (typeof allTestedFunctions)[number];
 
 const handlers = new Map<FunctionName, Handler>();
@@ -130,19 +130,11 @@ for (const name of adjacentSearchFunctions) {
   });
 }
 
-Deno.test('patent_search: zero initial hits returns HTTP 200 with [] instead of 500', async () => {
-  resetObservations();
-  const response = await invoke('patent_search', {});
-  equal(response.status, 200, 'patent_search returns HTTP 200 when no patents match');
-  equal(await response.json(), [], 'patent_search returns [] when no patents match');
-});
-
 for (const name of [
   'esg_search',
   'standard_search',
   'textbook_search',
   'internal_search',
-  'patent_search',
 ] as const) {
   Deno.test(`${name}: omits empty filter from Pinecone and OpenSearch queries`, async () => {
     resetObservations();
@@ -508,7 +500,6 @@ for (const name of [
   'textbook_search',
   'green_deal_search',
   'internal_search',
-  'patent_search',
 ] as const) {
   Deno.test(
     `${name}: rejects malformed filter values with HTTP 400 and CORS before provider calls`,
@@ -536,7 +527,7 @@ for (const name of [
   );
 }
 
-for (const name of ['esg_search', 'standard_search', 'textbook_search', 'patent_search'] as const) {
+for (const name of ['esg_search', 'standard_search', 'textbook_search'] as const) {
   Deno.test(
     `${name}: rejects malformed datefilter values with HTTP 400 and CORS before provider calls`,
     async () => {

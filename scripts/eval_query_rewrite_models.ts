@@ -145,7 +145,6 @@ const REWRITE_SPEC_OVERRIDES: Record<
   Pick<RewriteSpec, 'mode' | 'multilingualProfile' | 'englishProfile'>
 > = {
   sci_search: { mode: 'english' },
-  patent_search: { mode: 'english' },
   green_deal_search: { mode: 'english', englishProfile: 'green_deal_regulatory' },
   report_search: { mode: 'multilingual', multilingualProfile: 'report' },
 };

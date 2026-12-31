@@ -257,32 +257,6 @@ export const FUNCTION_SPECS: FunctionSpec[] = [
     ],
   },
   {
-    name: 'patent_search',
-    kind: 'search',
-    queries: [
-      'Tunnel for high-speed vehicles',
-      'tunnel ventilation energy recovery',
-      'battery recycling equipment',
-      '废旧电池回收装置',
-      'wastewater treatment membrane module',
-      '污水处理膜组件',
-      'carbon capture device',
-      '碳捕集装置',
-      'solar panel cleaning system',
-      '光伏板清洗系统',
-      'landfill leachate treatment apparatus',
-      '垃圾填埋场渗滤液处理设备',
-      'flue gas desulfurization reactor',
-      '烟气脱硫反应器',
-      'electric vehicle battery thermal management',
-      '电动汽车电池热管理',
-      'air pollution monitoring sensor',
-      '大气污染监测传感器',
-      'plastic sorting machine',
-      '塑料分选设备',
-    ],
-  },
-  {
     name: 'internal_search',
     kind: 'search',
     queries: [
@@ -472,11 +446,8 @@ function buildRequestBody(spec: FunctionSpec, query: string): Record<string, unk
   const body: Record<string, unknown> = {
     query,
     topK: QUERY_TOP_K,
+    extK: QUERY_EXT_K,
   };
-
-  if (spec.name !== 'patent_search') {
-    body.extK = QUERY_EXT_K;
-  }
 
   return body;
 }

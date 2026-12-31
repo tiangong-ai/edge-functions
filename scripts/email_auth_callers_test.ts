@@ -18,7 +18,6 @@ const functions = [
   'standard_search',
   'edu_search',
   'report_search',
-  'patent_search',
   'textbook_search',
   'green_deal_search',
   'internal_search',
@@ -111,7 +110,7 @@ function checkLog(name: FunctionName, email: string, topK = 5, extK = 0) {
   equal(document.email, email, 'Logging retains the original decoded email');
   equal(document.service_type, name, 'Logging retains the service name');
   equal(document.top_k, topK, 'Logging retains the parsed topK');
-  equal(document.ext_k, name === 'patent_search' ? 0 : extK, 'Logging retains extK semantics');
+  equal(document.ext_k, extK, 'Logging retains extK semantics');
   assert(typeof document.invoked_at === 'number', 'Logging retains its timestamp');
   equal(
     observations.queries,

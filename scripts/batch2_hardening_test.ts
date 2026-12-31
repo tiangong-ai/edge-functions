@@ -31,7 +31,7 @@ const searchWithExtFunctions = [
   'internal_search',
 ] as const;
 
-const allSearchFunctions = [...searchWithExtFunctions, 'patent_search', 'bigquery_search'] as const;
+const allSearchFunctions = [...searchWithExtFunctions, 'bigquery_search'] as const;
 const generationFunctions = ['info_extract', 'kg_generate', 'question_generation'] as const;
 const allFunctions = [...allSearchFunctions, ...generationFunctions] as const;
 type FunctionName = (typeof allFunctions)[number];
@@ -187,20 +187,6 @@ for (const name of allFunctions) {
       equal(observations.logDocuments, [], `${name} does not log invalid JSON requests`);
 
       resetObservations();
-      if (name === 'patent_search') {
-        providerOverrides.pineconeMatches = [
-          {
-            id: 'US-1',
-            metadata: {
-              abstract: 'Patent abstract',
-              country: 'US',
-              publication_date: 1704067200,
-              title: 'Test Patent',
-              url: 'https://example.invalid/patent',
-            },
-          },
-        ];
-      }
       const okRes = await makeRequest(name, JSON.stringify(validPayload(name)), okEmail);
       equal(okRes.status, 200, `${name} returns 200 for valid request`);
       equal(
@@ -250,33 +236,6 @@ for (const name of searchWithExtFunctions) {
     },
   );
 }
-
-Deno.test(
-  'patent_search: validates required query and strict topK bounds with HTTP 400',
-  async () => {
-    const email = 'bounds+patent_search@example.com';
-    remoteEmails.add(email);
-
-    for (const invalidBody of [
-      { query: '   ' },
-      { query: 'valid', topK: 0 },
-      { query: 'valid', topK: 101 },
-      { query: 'valid', topK: [3] },
-      { query: 'valid', topK: '   ' },
-      { query: 'valid', topK: { toString: 1 } },
-    ]) {
-      resetObservations();
-      const response = await makeRequest('patent_search', JSON.stringify(invalidBody), email);
-      equal(response.status, 400, `patent_search rejects ${JSON.stringify(invalidBody)} with 400`);
-      equal(
-        response.headers.get('Access-Control-Allow-Origin'),
-        '*',
-        'patent_search 400 includes CORS',
-      );
-      equal(observations.logDocuments, [], 'patent_search does not log invalid request');
-    }
-  },
-);
 
 Deno.test(
   'bigquery_search: validates required query and strict maxResults bounds with HTTP 400',
