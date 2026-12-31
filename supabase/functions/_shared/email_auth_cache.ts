@@ -29,6 +29,44 @@ function parseExists(result: unknown): boolean {
   return result === 1;
 }
 
+export type EmailAuthCache = ReturnType<typeof createEmailAuthCache>;
+
+function safeErrorName(error: unknown): string {
+  return error instanceof Error && /^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(error.name)
+    ? error.name
+    : 'UnknownError';
+}
+
+/**
+ * Checks per-isolate and Redis email authorization while failing closed on
+ * empty emails and degrading gracefully to live auth when Redis is unavailable.
+ */
+export async function isEmailAuthAllowed(cache: EmailAuthCache, email: string): Promise<boolean> {
+  if (!email.trim()) return false;
+  if (cache.isAllowed(email)) return true;
+  try {
+    // shortcut: relies on Upstash/runtime fetch timeout; add per-call AbortSignal if Redis stalls are observed.
+    return await cache.exists(email);
+  } catch (error) {
+    console.error('Email auth cache read failed:', safeErrorName(error));
+    return false;
+  }
+}
+
+/** Records a successful login marker without failing the request if Redis is unavailable. */
+export async function recordEmailAuthLogin(
+  cache: EmailAuthCache,
+  email: string,
+  value = '',
+): Promise<void> {
+  if (!email.trim()) return;
+  try {
+    await cache.recordSuccessfulLogin(email, value);
+  } catch (error) {
+    console.error('Email auth cache write failed:', safeErrorName(error));
+  }
+}
+
 /** Per-isolate email authorization observations, never credentials or tokens. */
 export function createEmailAuthCache(redis: EmailAuthRedis, options: EmailAuthCacheOptions = {}) {
   const enabled = options.enabled ?? true;

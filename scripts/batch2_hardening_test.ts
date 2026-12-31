@@ -459,7 +459,8 @@ for (const name of ['esg_search', 'standard_search'] as const) {
       assert(
         observations.supabaseClientCreations.every((entry) => {
           const auth = entry.options?.auth as
-            { autoRefreshToken?: boolean; persistSession?: boolean } | undefined;
+            | { autoRefreshToken?: boolean; persistSession?: boolean }
+            | undefined;
           return auth?.autoRefreshToken === false && auth?.persistSession === false;
         }),
         `${name} only creates stateless Supabase clients`,
@@ -556,7 +557,8 @@ Deno.test(
     assert(
       observations.supabaseClientCreations.every((entry) => {
         const auth = entry.options?.auth as
-          { autoRefreshToken?: boolean; persistSession?: boolean } | undefined;
+          | { autoRefreshToken?: boolean; persistSession?: boolean }
+          | undefined;
         return auth?.autoRefreshToken === false && auth?.persistSession === false;
       }),
       'sci_search only creates stateless Supabase clients',
@@ -583,6 +585,169 @@ Deno.test(
       equal(observations.logDocuments, [], 'sci_search does not log failed getMeta auth');
     } finally {
       deniedEmails.delete(email);
+    }
+  },
+);
+
+for (const name of allFunctions) {
+  Deno.test(
+    `${name}: rejects GET and PUT with HTTP 405 + CORS without provider calls`,
+    async () => {
+      for (const method of ['GET', 'PUT'] as const) {
+        resetObservations();
+        const res = await handlers.get(name)!(
+          new Request(`https://offline.invalid/${name}`, {
+            method,
+            headers: { 'Content-Type': 'application/json' },
+            body: method === 'PUT' ? JSON.stringify(validPayload(name)) : undefined,
+          }),
+        );
+        equal(res.status, 405, `${name} rejects ${method} with HTTP 405`);
+        equal(
+          res.headers.get('Access-Control-Allow-Origin'),
+          '*',
+          `${name} 405 includes Access-Control-Allow-Origin`,
+        );
+        equal(observations.redisExists, [], `${name} ${method} does not touch Redis`);
+        equal(observations.signInCalls, [], `${name} ${method} does not touch Supabase Auth`);
+        equal(observations.logDocuments, [], `${name} ${method} does not log`);
+      }
+    },
+  );
+}
+
+for (const name of allSearchFunctions) {
+  Deno.test(
+    `${name}: missing credentials return HTTP 401 + CORS without touching Redis even when Redis is down`,
+    async () => {
+      resetObservations();
+      providerOverrides.redisError = new Error('Connection refused (127.0.0.1:1)');
+      const res = await handlers.get(name)!(
+        new Request(`https://offline.invalid/${name}`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(validPayload(name)),
+        }),
+      );
+      equal(res.status, 401, `${name} rejects missing credentials with 401 when Redis is down`);
+      equal(res.headers.get('Access-Control-Allow-Origin'), '*', `${name} 401 includes CORS`);
+      equal(observations.redisExists, [], `${name} does not query Redis for empty email`);
+      equal(observations.signInCalls, [], `${name} does not call Supabase Auth for empty email`);
+      equal(observations.logDocuments, [], `${name} does not log missing-credential request`);
+    },
+  );
+
+  Deno.test(
+    `${name}: malformed non-string or whitespace x-api-key returns HTTP 401 + CORS without throwing`,
+    async () => {
+      for (const rawKey of [
+        JSON.stringify({ email: 123, password: 'pass' }),
+        JSON.stringify({ email: '   ', password: 'pass' }),
+        JSON.stringify({ email: 'user@example.com', password: 456 }),
+      ]) {
+        resetObservations();
+        const res = await handlers.get(name)!(
+          new Request(`https://offline.invalid/${name}`, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'x-api-key': btoa(rawKey),
+            },
+            body: JSON.stringify(validPayload(name)),
+          }),
+        );
+        equal(res.status, 401, `${name} rejects malformed x-api-key ${rawKey} with 401`);
+        equal(res.headers.get('Access-Control-Allow-Origin'), '*', `${name} 401 includes CORS`);
+        equal(observations.redisExists, [], `${name} does not touch Redis for malformed key`);
+        equal(observations.signInCalls, [], `${name} does not touch Supabase Auth`);
+        equal(observations.logDocuments, [], `${name} does not log malformed key`);
+      }
+    },
+  );
+
+  Deno.test(
+    `${name}: Redis outage falls back to live Supabase Auth without unhandled 500 or raw error logs`,
+    async () => {
+      const okEmail = `redis-down-ok+${name}@example.com`;
+      const badEmail = `redis-down-bad+${name}@example.com`;
+      deniedEmails.add(badEmail);
+      const logged: string[] = [];
+      const origError = console.error;
+      console.error = (...args: unknown[]) => {
+        logged.push(args.map((arg) => String(arg)).join(' '));
+      };
+      try {
+        resetObservations();
+        providerOverrides.redisError = new Error('Redis ECONNREFUSED https://secret.redis.invalid');
+        const badRes = await makeRequest(
+          name,
+          JSON.stringify(validPayload(name)),
+          badEmail,
+          'wrong-password',
+        );
+        equal(badRes.status, 401, `${name} rejects bad credentials with 401 during Redis outage`);
+        equal(badRes.headers.get('Access-Control-Allow-Origin'), '*', `${name} 401 includes CORS`);
+
+        resetObservations();
+        providerOverrides.redisError = new Error('Redis ECONNREFUSED https://secret.redis.invalid');
+        const okRes = await makeRequest(
+          name,
+          JSON.stringify(validPayload(name)),
+          okEmail,
+          'valid-password',
+        );
+        equal(
+          okRes.status,
+          200,
+          `${name} falls back to live auth and returns 200 during Redis outage`,
+        );
+        equal(okRes.headers.get('Access-Control-Allow-Origin'), '*', `${name} 200 includes CORS`);
+        equal(
+          observations.signInCalls.length,
+          1,
+          `${name} performs live Supabase sign-in when Redis read fails`,
+        );
+        assert(
+          logged.every((line) => !line.includes('secret.redis.invalid')),
+          `${name} error logs must not include raw Redis error URLs: ${JSON.stringify(logged)}`,
+        );
+      } finally {
+        console.error = origError;
+        deniedEmails.delete(badEmail);
+      }
+    },
+  );
+}
+
+Deno.test(
+  'edu_search: rejects missing or whitespace credentials before JSON parsing and action dispatch',
+  async () => {
+    const cases: Array<{ label: string; headers: Record<string, string>; body: string }> = [
+      { label: 'missing creds + malformed JSON', headers: {}, body: '{broken' },
+      {
+        label: 'missing creds + unknown action',
+        headers: {},
+        body: JSON.stringify({ action: 'x' }),
+      },
+      {
+        label: 'whitespace header email + list_filter_options',
+        headers: { email: '   ', password: 'valid-password' },
+        body: JSON.stringify({ action: 'list_filter_options' }),
+      },
+    ];
+    for (const c of cases) {
+      resetObservations();
+      const res = await handlers.get('edu_search')!(
+        new Request('https://offline.invalid/edu_search', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', ...c.headers },
+          body: c.body,
+        }),
+      );
+      equal(res.status, 401, `edu_search rejects ${c.label} with 401`);
+      equal(res.headers.get('Access-Control-Allow-Origin'), '*', '401 includes CORS');
+      equal(observations.redisExists, [], 'Does not touch Redis');
+      equal(observations.signInCalls, [], 'Does not touch Supabase Auth');
     }
   },
 );

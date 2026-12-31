@@ -10,7 +10,22 @@ import { Redis } from '@upstash/redis';
 import { corsHeaders } from '../_shared/cors.ts';
 import decodeApiKey from '../_shared/decode_api_key.ts';
 import generateQuery from '../_shared/generate_query.ts';
+import {
+  jsonResponse,
+  MAX_EXT_K,
+  MAX_TOP_K,
+  normalizeBoundedInteger,
+  normalizeRequiredString,
+  parseJsonObject,
+  RequestValidationError,
+} from '../_shared/http_utils.ts';
 import { generateEmbedding } from '../_shared/openai_embedding.ts';
+import {
+  fetchExtendedOpenSearchDocs,
+  filterToPCQuery,
+  type OpenSearchFilterClause,
+  parseTagsField,
+} from '../_shared/search_helpers.ts';
 import { buildLexicalQueryCandidates } from '../_shared/search_query_utils.ts';
 import logInsert from '../_shared/supabase_function_log.ts';
 
@@ -35,6 +50,19 @@ const redis_token = Deno.env.get('UPSTASH_REDIS_TOKEN') ?? '';
 const auth_cache_ttl_seconds = 15 * 60;
 const auth_cache_version = 'v1';
 const course_search_required_scopes = ['kb:read'];
+const bearer_rejection_messages: Record<string, string> = {
+  invalid_token: 'Invalid bearer token.',
+  revoked_token: 'Bearer token has been revoked.',
+  expired_token: 'Bearer token has expired.',
+  missing_scope: 'Bearer token is missing required scope.',
+  missing_actor: 'Bearer token is not mapped to an actor.',
+};
+
+function safeErrorName(error: unknown): string {
+  return error instanceof Error && /^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(error.name)
+    ? error.name
+    : 'UnknownError';
+}
 
 const pc = new Pinecone({ apiKey: pinecone_api_key });
 
@@ -79,7 +107,6 @@ function createServiceClient() {
   return createClient(supabase_url, supabase_service_role_key, supabaseClientOptions);
 }
 
-const authSupabase = createPublishableClient();
 let serviceSupabase: ReturnType<typeof createServiceClient> | null = null;
 const redis = redis_url && redis_token ? new Redis({ url: redis_url, token: redis_token }) : null;
 
@@ -91,14 +118,7 @@ function getServiceSupabase() {
 
 type FilterType = { [field: string]: string[] };
 type DateFilterType = { [field: string]: { gte?: number; lte?: number } };
-type FiltersItem = {
-  terms?: FilterType;
-  range?: DateFilterType;
-};
-type FiltersType = FiltersItem[];
-type PCFilter = {
-  $and: Array<{ [field: string]: { $in?: string[]; $gte?: number; $lte?: number } }>;
-};
+type FiltersType = OpenSearchFilterClause[];
 
 interface SearchTarget {
   opensearchIndexName: string;
@@ -134,21 +154,6 @@ interface RequestBody {
   extK: number;
 }
 
-class RequestValidationError extends Error {}
-
-function jsonResponse(body: unknown, init: ResponseInit = {}) {
-  const headers = new Headers(init.headers);
-  for (const [key, value] of Object.entries(corsHeaders)) {
-    headers.set(key, value);
-  }
-  headers.set('Content-Type', 'application/json');
-
-  return new Response(JSON.stringify(body), {
-    ...init,
-    headers,
-  });
-}
-
 function requireServiceRoleKey() {
   if (!supabase_service_role_key) {
     throw new Error('Missing Supabase admin key. Expected SUPABASE_SECRET_KEYS.default.');
@@ -174,45 +179,13 @@ function getSupabaseSecretKeyFromDictionary() {
 
     return '';
   } catch (error) {
-    console.error('Failed to parse SUPABASE_SECRET_KEYS:', error);
+    console.error('Failed to parse SUPABASE_SECRET_KEYS:', safeErrorName(error));
     return '';
   }
 }
 
 function getSupabaseAdminKey() {
   return getSupabaseSecretKeyFromDictionary();
-}
-
-function normalizeRequiredQuery(rawQuery: unknown): string {
-  if (typeof rawQuery !== 'string' || !rawQuery.trim()) {
-    throw new RequestValidationError('`query` must be a non-empty string.');
-  }
-
-  return rawQuery.trim();
-}
-
-function normalizePositiveInteger(rawValue: unknown, defaultValue: number, fieldName: string) {
-  if (rawValue === undefined || rawValue === null) {
-    return defaultValue;
-  }
-
-  const value = typeof rawValue === 'number' ? rawValue : Number(String(rawValue).trim());
-  if (!Number.isInteger(value) || value <= 0) {
-    throw new RequestValidationError(`\`${fieldName}\` must be a positive integer.`);
-  }
-  return value;
-}
-
-function normalizeNonNegativeInteger(rawValue: unknown, defaultValue: number, fieldName: string) {
-  if (rawValue === undefined || rawValue === null) {
-    return defaultValue;
-  }
-
-  const value = typeof rawValue === 'number' ? rawValue : Number(String(rawValue).trim());
-  if (!Number.isInteger(value) || value < 0) {
-    throw new RequestValidationError(`\`${fieldName}\` must be a non-negative integer.`);
-  }
-  return value;
 }
 
 function normalizeObject(rawValue: unknown, fieldName: string): Record<string, unknown> {
@@ -227,15 +200,25 @@ function normalizeObject(rawValue: unknown, fieldName: string): Record<string, u
 
 function normalizeRequestBody(body: Record<string, unknown>): RequestBody {
   return {
-    query: normalizeRequiredQuery(body.query),
+    query: normalizeRequiredString(body.query, 'query'),
     filter: normalizeFilter(normalizeObject(body.filter, 'filter')),
     datefilter: normalizeDateFilter(body.datefilter),
-    topK: normalizePositiveInteger(body.topK, 5, 'topK'),
-    extK: normalizeNonNegativeInteger(body.extK, 0, 'extK'),
+    topK: normalizeBoundedInteger(body.topK, {
+      defaultValue: 5,
+      min: 1,
+      max: MAX_TOP_K,
+      fieldName: 'topK',
+    }),
+    extK: normalizeBoundedInteger(body.extK, {
+      defaultValue: 0,
+      min: 0,
+      max: MAX_EXT_K,
+      fieldName: 'extK',
+    }),
   };
 }
 
-function normalizeStringList(rawValue: unknown): string[] {
+function normalizeStringList(rawValue: unknown, fieldName?: string): string[] {
   if (rawValue === undefined || rawValue === null) {
     return [];
   }
@@ -247,7 +230,14 @@ function normalizeStringList(rawValue: unknown): string[] {
     if (value === undefined || value === null) {
       continue;
     }
-    const text = String(value).trim();
+    if (typeof value !== 'string') {
+      throw new RequestValidationError(
+        fieldName
+          ? `\`filter.${fieldName}\` must contain only strings.`
+          : 'Filter values must contain only strings.',
+      );
+    }
+    const text = value.trim();
     if (text) {
       normalized.set(text, text);
     }
@@ -294,9 +284,15 @@ async function buildAuthCacheKey(tokenHash: string) {
 }
 
 function normalizeCollectionScope(rawScope: unknown): string[] {
-  return Array.isArray(rawScope)
-    ? rawScope.map((path: unknown) => normalizeCollectionPath(String(path)))
-    : [];
+  if (!Array.isArray(rawScope)) {
+    throw new Error('Invalid collection_scope');
+  }
+  return rawScope.map((path: unknown) => {
+    if (typeof path !== 'string') {
+      throw new Error('Invalid collection_scope entry');
+    }
+    return normalizeCollectionPath(path);
+  });
 }
 
 function parseCachedAuthContext(rawValue: unknown): CachedAuthContext | null {
@@ -349,7 +345,7 @@ async function readCachedAuthContext(cacheKey: string): Promise<AuthContext | nu
         }
       : null;
   } catch (error) {
-    console.error('course_search auth cache read failed', error);
+    console.error('course_search auth cache read failed:', safeErrorName(error));
     return null;
   }
 }
@@ -383,7 +379,7 @@ async function writeCachedAuthContext(cacheKey: string, context: CachedAuthConte
   try {
     await redis.setex(cacheKey, ttlSeconds, JSON.stringify(context));
   } catch (error) {
-    console.error('course_search auth cache write failed', error);
+    console.error('course_search auth cache write failed:', safeErrorName(error));
   }
 }
 
@@ -407,24 +403,49 @@ async function authenticateRequest(req: Request): Promise<AuthContext | Response
     });
 
     if (error) {
-      return jsonResponse({ error: error.message }, { status: 500 });
+      const rawCode = (error as { code?: unknown }).code;
+      const code =
+        typeof rawCode === 'string' && /^[A-Za-z0-9_.-]{1,64}$/.test(rawCode)
+          ? rawCode
+          : 'RpcError';
+      console.error('course_search verify_kb_api_key RPC failed:', code);
+      return jsonResponse({ error: 'Authentication service unavailable.' }, { status: 503 });
     }
 
     const row = Array.isArray(data) ? data[0] : data;
-    if (!row?.ok) {
-      return jsonResponse(
-        { error: row?.message ?? 'Invalid bearer token.' },
-        { status: Number(row?.status ?? 401) },
+    if (row?.ok !== true) {
+      const status = row?.status === undefined || row?.status === null ? 401 : Number(row.status);
+      if (status === 401 || status === 403) {
+        const message =
+          typeof row?.code === 'string' && Object.hasOwn(bearer_rejection_messages, row.code)
+            ? bearer_rejection_messages[row.code]
+            : status === 403
+              ? 'Forbidden.'
+              : 'Invalid bearer token.';
+        return jsonResponse({ error: message }, { status });
+      }
+      console.error(
+        'course_search verify_kb_api_key unexpected status:',
+        Number.isFinite(status) ? status : 'unknown',
       );
+      return jsonResponse({ error: 'Authentication service unavailable.' }, { status: 503 });
     }
 
     if (!row.actor_user_id) {
       return jsonResponse({ error: 'Bearer token is not mapped to an actor.' }, { status: 403 });
     }
 
+    let collectionScope: string[];
+    try {
+      collectionScope = normalizeCollectionScope(row.collection_scope);
+    } catch {
+      console.error('course_search verify_kb_api_key invalid collection_scope');
+      return jsonResponse({ error: 'Authentication service unavailable.' }, { status: 503 });
+    }
+
     const authContext = {
       subject: String(row.client_id ?? row.actor_user_id),
-      collectionScope: normalizeCollectionScope(row.collection_scope),
+      collectionScope,
     };
 
     await writeCachedAuthContext(authCacheKey, {
@@ -451,11 +472,11 @@ async function authenticateRequest(req: Request): Promise<AuthContext | Response
     if (!password) password = credentials.password;
   }
 
-  if (!email || !password) {
+  if (!email.trim() || !password) {
     return jsonResponse({ error: 'Unauthorized' }, { status: 401 });
   }
 
-  const { data, error } = await authSupabase.auth.signInWithPassword({
+  const { data, error } = await createPublishableClient().auth.signInWithPassword({
     email,
     password,
   });
@@ -480,25 +501,11 @@ function parseRecordId(recordId: string) {
   };
 }
 
-function getIdRange(id: string, extK: number): Set<string> {
-  const idRange = new Set<string>();
-  const parsed = parseRecordId(id);
-  if (!parsed) {
-    return idRange;
-  }
-
-  const prefix = `${parsed.documentId}_`;
-  for (let i = Math.max(0, parsed.chunkIndex - extK); i <= parsed.chunkIndex + extK; i++) {
-    idRange.add(`${prefix}${i}`);
-  }
-  return idRange;
-}
-
 function normalizeFilter(rawFilter: Record<string, unknown>): FilterType {
   const filter: FilterType = {};
 
   for (const [field, rawValue] of Object.entries(rawFilter)) {
-    const values = normalizeStringList(rawValue);
+    const values = normalizeStringList(rawValue, field);
     if (values.length > 0) {
       filter[field] = values;
     }
@@ -517,17 +524,38 @@ function normalizeDateFilter(rawDatefilter: unknown): DateFilterType {
     }
 
     const rawRange = rawValue as Record<string, unknown>;
+    for (const key of Object.keys(rawRange)) {
+      if (key !== 'gte' && key !== 'lte') {
+        throw new RequestValidationError(
+          `Unsupported bound \`${key}\` in \`datefilter.${field}\`.`,
+        );
+      }
+    }
+
     const range: { gte?: number; lte?: number } = {};
     for (const boundary of ['gte', 'lte'] as const) {
       const boundaryValue = rawRange[boundary];
       if (boundaryValue === undefined || boundaryValue === null || boundaryValue === '') {
         continue;
       }
-      const parsed = typeof boundaryValue === 'number' ? boundaryValue : Number(boundaryValue);
+      let parsed: number;
+      if (typeof boundaryValue === 'number') {
+        parsed = boundaryValue;
+      } else if (typeof boundaryValue === 'string' && boundaryValue.trim() !== '') {
+        parsed = Number(boundaryValue.trim());
+      } else {
+        throw new RequestValidationError('`datefilter` gte/lte values must be numbers.');
+      }
       if (!Number.isFinite(parsed)) {
         throw new RequestValidationError('`datefilter` gte/lte values must be numbers.');
       }
       range[boundary] = parsed;
+    }
+
+    if (range.gte !== undefined && range.lte !== undefined && range.gte > range.lte) {
+      throw new RequestValidationError(
+        `\`datefilter.${field}.gte\` must be less than or equal to \`lte\`.`,
+      );
     }
 
     if (Object.keys(range).length > 0) {
@@ -538,54 +566,31 @@ function normalizeDateFilter(rawDatefilter: unknown): DateFilterType {
   return datefilter;
 }
 
-function buildFilters(filter?: FilterType, datefilter?: DateFilterType): FiltersType {
+function buildFilters(
+  filter?: FilterType,
+  datefilter?: DateFilterType,
+  scopeTags?: string[],
+): FiltersType {
   const filters: FiltersType = [];
-  if (filter && Object.keys(filter).length > 0) {
-    filters.push({ terms: filter });
+  if (filter) {
+    for (const [field, values] of Object.entries(filter)) {
+      if (values.length > 0) {
+        filters.push({ terms: { [field]: values } });
+      }
+    }
   }
-  if (datefilter && Object.keys(datefilter).length > 0) {
-    filters.push({ range: datefilter });
+  if (scopeTags && scopeTags.length > 0) {
+    // Keep collectionScope as an independent mandatory clause so caller tags can only narrow it.
+    filters.push({ terms: { tags: scopeTags } });
+  }
+  if (datefilter) {
+    for (const [field, range] of Object.entries(datefilter)) {
+      if (range.gte !== undefined || range.lte !== undefined) {
+        filters.push({ range: { [field]: range } });
+      }
+    }
   }
   return filters;
-}
-
-function filterToPCQuery(filters: FiltersType): PCFilter | undefined {
-  const andConditions = filters.flatMap((item) => {
-    const conditions: Array<{ [field: string]: { $in?: string[]; $gte?: number; $lte?: number } }> =
-      [];
-
-    if (item.terms) {
-      for (const field in item.terms) {
-        conditions.push({
-          [field]: {
-            $in: item.terms[field],
-          },
-        });
-      }
-    }
-
-    if (item.range) {
-      for (const field in item.range) {
-        const rangeConditions: { $gte?: number; $lte?: number } = {};
-        if (item.range[field].gte !== undefined) {
-          rangeConditions.$gte = item.range[field].gte;
-        }
-        if (item.range[field].lte !== undefined) {
-          rangeConditions.$lte = item.range[field].lte;
-        }
-        conditions.push({
-          [field]: rangeConditions,
-        });
-      }
-    }
-    return conditions;
-  });
-
-  return andConditions.length > 0
-    ? {
-        $and: andConditions,
-      }
-    : undefined;
 }
 
 function loadCourseSearchTarget(): SearchTarget {
@@ -640,6 +645,7 @@ async function retrieveChunks(
   topK: number,
   extK: number,
   filters: FiltersType,
+  scopeTags: string[] = [],
 ) {
   const searchVector = await generateEmbedding(semanticQuery, {
     model: openai_embedding_model,
@@ -673,6 +679,10 @@ async function retrieveChunks(
     }),
   ]);
 
+  const scopeTagSet = scopeTags.length > 0 ? new Set(scopeTags) : null;
+  const isInScope = (tags: unknown) =>
+    !scopeTagSet || parseTagsField(tags).some((tag) => scopeTagSet.has(tag));
+
   const chunks = new Map<string, CourseChunk>();
   const candidateIds = new Set<string>();
 
@@ -680,10 +690,14 @@ async function retrieveChunks(
     if (!match.id || !match.metadata) {
       continue;
     }
+    const metadata = match.metadata as Record<string, unknown>;
+    if (!isInScope(metadata.tags)) {
+      continue;
+    }
     const chunk = chunkFromRecord(
       String(match.id),
       typeof match.score === 'number' ? match.score : 0,
-      match.metadata as Record<string, unknown>,
+      metadata,
     );
     if (!chunk) {
       continue;
@@ -699,7 +713,7 @@ async function retrieveChunks(
   }>;
 
   for (const hit of hits) {
-    if (!hit._source) {
+    if (!hit._source || !isInScope(hit._source.tags)) {
       continue;
     }
     const chunk = chunkFromRecord(hit._id, hit._score ?? 0, hit._source);
@@ -714,37 +728,20 @@ async function retrieveChunks(
   }
 
   if (extK > 0 && candidateIds.size > 0) {
-    const extendedIds = new Set<string>();
-    for (const id of candidateIds) {
-      for (const extendedId of getIdRange(id, extK)) {
-        if (!candidateIds.has(extendedId)) {
-          extendedIds.add(extendedId);
-        }
+    const extendedDocs = await fetchExtendedOpenSearchDocs(
+      opensearchClient,
+      target.opensearchIndexName,
+      candidateIds,
+      extK,
+    );
+
+    for (const doc of extendedDocs) {
+      if (!isInScope(doc._source.tags)) {
+        continue;
       }
-    }
-
-    if (extendedIds.size > 0) {
-      const extFulltextResponse = await opensearchClient.mget({
-        index: target.opensearchIndexName,
-        body: {
-          ids: [...extendedIds],
-        },
-      });
-
-      const docs = (extFulltextResponse.body.docs ?? []) as Array<{
-        _id: string;
-        _source?: Record<string, unknown>;
-        found?: boolean;
-      }>;
-
-      for (const doc of docs) {
-        if (!doc.found || !doc._source) {
-          continue;
-        }
-        const chunk = chunkFromRecord(doc._id, 0, doc._source);
-        if (chunk && !chunks.has(chunk.record_id)) {
-          chunks.set(chunk.record_id, chunk);
-        }
+      const chunk = chunkFromRecord(doc._id, 0, doc._source);
+      if (chunk && !chunks.has(chunk.record_id)) {
+        chunks.set(chunk.record_id, chunk);
       }
     }
   }
@@ -845,40 +842,22 @@ Deno.serve(async (req) => {
   }
 
   try {
-    const parsedBody = await req.json();
-    if (!parsedBody || typeof parsedBody !== 'object' || Array.isArray(parsedBody)) {
-      return jsonResponse(
-        { error: 'Request body must be a JSON object.' },
-        {
-          status: 400,
-        },
-      );
-    }
-
-    const body = normalizeRequestBody(parsedBody as Record<string, unknown>);
     const auth = await authenticateRequest(req);
     if (auth instanceof Response) {
       return auth;
     }
 
+    const parsedBody = await parseJsonObject(req);
+    const body = normalizeRequestBody(parsedBody);
+
     const target = loadCourseSearchTarget();
 
     if (!target.opensearchIndexName || !target.pineconeIndexName || !target.pineconeNamespace) {
-      return jsonResponse(
-        {
-          error:
-            'Course search target is not configured. Expected kb_search_partitions course row or course search environment variables.',
-        },
-        { status: 500 },
-      );
+      return jsonResponse({ error: 'Course search target is not configured.' }, { status: 500 });
     }
 
-    const filter = { ...body.filter };
-    const scopeTags = auth.collectionScope.map(collectionPathToTag).filter(Boolean);
-    if (scopeTags.length > 0) {
-      filter.tags = [...normalizeStringList(filter.tags), ...scopeTags];
-    }
-    const filters = buildFilters(filter, body.datefilter);
+    const scopeTags = [...new Set(auth.collectionScope.map(collectionPathToTag).filter(Boolean))];
+    const filters = buildFilters(body.filter, body.datefilter, scopeTags);
     const rewritten = await generateQuery(body.query);
     const retrievedChunks = await retrieveChunks(
       target,
@@ -887,6 +866,7 @@ Deno.serve(async (req) => {
       body.topK,
       body.extK,
       filters,
+      scopeTags,
     );
 
     const chunks = retrievedChunks.map(toResponseChunk);
@@ -900,10 +880,10 @@ Deno.serve(async (req) => {
       return jsonResponse({ error: error.message }, { status: 400 });
     }
 
-    console.error(error);
+    console.error('course_search failed:', safeErrorName(error));
     return jsonResponse(
       {
-        error: error instanceof Error ? error.message : 'course_search failed.',
+        error: 'course_search failed.',
       },
       { status: 500 },
     );

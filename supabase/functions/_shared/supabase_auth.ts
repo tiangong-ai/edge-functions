@@ -42,6 +42,13 @@ export async function authenticateUserSession(
   email: string,
   password: string,
 ): Promise<UserSessionAuthResult> {
+  if (!email.trim() || !password) {
+    return {
+      ok: false,
+      response: new Response('Unauthorized', { status: 401, headers: corsHeaders }),
+    };
+  }
+
   const authClient = createStatelessSupabaseClient(url, publishableKey);
   const { data, error } = await authClient.auth.signInWithPassword({
     email,
@@ -81,6 +88,10 @@ export async function authenticateUserSession(
 }
 
 async function supabaseAuth(supabase: SupabaseClient, email: string, password: string) {
+  if (!email.trim() || !password) {
+    return new Response('Unauthorized', { status: 401, headers: corsHeaders });
+  }
+
   const { data, error } = await supabase.auth.signInWithPassword({
     email: email,
     password: password,

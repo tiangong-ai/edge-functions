@@ -134,13 +134,7 @@ Do not omit the function name, pass `--prune`, or reuse this mapping for normal 
 
 ## Public Crossref exception
 
-The Crossref harness locates sibling source checkouts relative to this repository:
-`knowledge-base` and `agent-skills` take precedence, with `TianGong-AI-KB` and
-`skills` supported for older workspace layouts. Each sibling is resolved
-independently; a missing pair is rejected before qualification writes. All three
-collection/confirmation/backfill modes use these paths for imports, source
-copies and source hashes. Temporary copied skills still use a private `skills`
-directory and its explicit `KB_SKILLS_DIR`; no source checkout is modified.
+The Crossref harness locates sibling source checkouts relative to this repository: `knowledge-base` and `agent-skills` take precedence, with `TianGong-AI-KB` and `skills` supported for older workspace layouts. Each sibling is resolved independently; a missing pair is rejected before qualification writes. All three collection/confirmation/backfill modes use these paths for imports, source copies and source hashes. Temporary copied skills still use a private `skills` directory and its explicit `KB_SKILLS_DIR`; no source checkout is modified.
 
 Only when separately authorized, `crossref_check.py` qualifies the actual KB collector against at most two public papers and four Crossref GETs. It leaves the KB collector and skill sources unchanged, bounds live pagination at the transport boundary, and records source hashes. Duplicate insertion uses a clearly labelled local replay of the captured real HTTP responses; it is not a second live query. The optional `--confirm-existing-abstracts` action reads only those same two DOIs. No fabricated abstract is substituted when Crossref returns none. Other provider fallbacks are disabled for this narrowly authorized Crossref check.
 

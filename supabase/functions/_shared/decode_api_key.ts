@@ -7,14 +7,17 @@ function decodeApiKey(apiKey: string): Credentials | null {
   if (!apiKey) return null;
 
   try {
-    const jsonString = atob(apiKey);
-    const credentials = JSON.parse(jsonString) as Credentials;
-
-    if (!credentials.email || !credentials.password) {
+    const parsed: unknown = JSON.parse(atob(apiKey));
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
       return null;
     }
 
-    return credentials as Credentials;
+    const { email, password } = parsed as Record<string, unknown>;
+    if (typeof email !== 'string' || typeof password !== 'string' || !email.trim() || !password) {
+      return null;
+    }
+
+    return { email, password };
   } catch (_error) {
     return null;
   }
