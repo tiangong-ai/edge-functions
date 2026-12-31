@@ -378,53 +378,6 @@ curl -i --location --request POST '{{$dotenv REMOTE_ENDPOINT}}/report_search' \
 
 
 ============================================================
-Patent
-============================================================
-### @name patent—local：没有filter
-curl -i --location --request POST '{{$dotenv LOCAL_ENDPOINT}}/patent_search' \
-    --header 'Content-Type: application/json' \
-    --header 'email: {{$dotenv EMAIL}}' \
-    --header 'password: {{$dotenv PASSWORD}}' \
-    --data '{"query": "Tunnel for high-speed vehicles?", "topK": 1}'
-
-### @name patent—local：x-api-key
-curl -i --location --request POST '{{$dotenv LOCAL_ENDPOINT}}/patent_search' \
-    --header 'Content-Type: application/json' \
-    --header 'x-api-key: {{$dotenv X_API_KEY}}' \
-    --data '{"query": "Tunnel for high-speed vehicles?", "topK": 1}'
-
-
-### @name patent—local：country_filter
-curl -i --location --request POST '{{$dotenv LOCAL_ENDPOINT}}/patent_search' \
-    --header 'Content-Type: application/json' \
-    --header 'email: {{$dotenv EMAIL}}' \
-    --header 'password: {{$dotenv PASSWORD}}' \
-    --data '{"query": "Tunnel for high-speed vehicles?", "filter": {"country": ["Japan"]}, "topK": 1}'
-
-### @name patent—local：time_filter
-curl -i --location --request POST '{{$dotenv LOCAL_ENDPOINT}}/patent_search' \
-    --header 'Content-Type: application/json' \
-    --header 'email: {{$dotenv EMAIL}}' \
-    --header 'password: {{$dotenv PASSWORD}}' \
-    --data '{"query": "Tunnel for high-speed vehicles?", "datefilter": {"publication_date": {"gte": 1262304000}}, "topK": 3}'
-
-### @name patent—remote：没有filter
-curl -i --location --request POST '{{$dotenv REMOTE_ENDPOINT}}/patent_search' \
-    --header 'Content-Type: application/json' \
-    --header 'email: {{$dotenv EMAIL}}' \
-    --header 'password: {{$dotenv PASSWORD}}' \
-    --header 'x-region: {{$dotenv X_REGION}}' \
-    --data '{"query": "Tunnel for high-speed vehicles?", "topK": 1}'
-
-
-### @name patent—remote：x-api-key
-curl -i --location --request POST '{{$dotenv REMOTE_ENDPOINT}}/patent_search' \
-    --header 'Content-Type: application/json' \
-    --header 'x-api-key: {{$dotenv X_API_KEY}}' \
-    --header 'x-region: {{$dotenv X_REGION}}' \
-    --data '{"query": "Tunnel for high-speed vehicles?", "topK": 1}'
-
-============================================================
 Green_Deal_Search
 ============================================================
 ### @name green_deal_search：没有filter

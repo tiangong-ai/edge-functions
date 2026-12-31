@@ -173,7 +173,6 @@ npx supabase functions deploy esg_search --project-ref qyyqlnwqwgvzxnccnbgm --no
 npx supabase functions deploy internal_search --project-ref qyyqlnwqwgvzxnccnbgm --no-verify-jwt $IMPORT_MAP
 npx supabase functions deploy sci_search --project-ref qyyqlnwqwgvzxnccnbgm --no-verify-jwt $IMPORT_MAP
 npx supabase functions deploy course_search --project-ref qyyqlnwqwgvzxnccnbgm --no-verify-jwt $IMPORT_MAP
-npx supabase functions deploy patent_search --project-ref qyyqlnwqwgvzxnccnbgm --no-verify-jwt $IMPORT_MAP
 npx supabase functions deploy report_search --project-ref qyyqlnwqwgvzxnccnbgm --no-verify-jwt $IMPORT_MAP
 npx supabase functions deploy standard_search --project-ref qyyqlnwqwgvzxnccnbgm --no-verify-jwt $IMPORT_MAP
 npx supabase functions deploy textbook_search --project-ref qyyqlnwqwgvzxnccnbgm --no-verify-jwt $IMPORT_MAP
