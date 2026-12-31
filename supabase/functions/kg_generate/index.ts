@@ -20,6 +20,9 @@ Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') {
     return new Response('ok', { headers: corsHeaders });
   }
+  if (req.method !== 'POST') {
+    return jsonResponse({ error: 'Method not allowed' }, { status: 405 });
+  }
   // Get the session or user object
   const supabase = createStatelessSupabaseClient(supabase_url, supabase_publishable_key);
   const authResponse = await supabaseAuth(

@@ -2,8 +2,8 @@
  * The server is a synthetic document store, not live AOSS qualification.
  */
 import { AwsSigv4Signer } from '@opensearch-project/opensearch/aws';
-import { beginCapture, Client, finishCapture, retryConnection } from './log_retry_transport.ts';
 import { createLogRetryCanaryHandler } from './log_retry_canary.ts';
+import { beginCapture, Client, finishCapture, retryConnection } from './log_retry_transport.ts';
 
 const RUN = '0123456789abcdef';
 const INDEX = `live72-${RUN}-log`;

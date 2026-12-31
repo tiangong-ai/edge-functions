@@ -14,7 +14,11 @@ import {
   mergeSynonymTerms,
   prependSynonymsToText,
 } from '../_shared/document_synonyms.ts';
-import { createEmailAuthCache } from '../_shared/email_auth_cache.ts';
+import {
+  createEmailAuthCache,
+  isEmailAuthAllowed,
+  recordEmailAuthLogin,
+} from '../_shared/email_auth_cache.ts';
 import generateQuery from '../_shared/generate_query.ts';
 import {
   jsonResponse,
@@ -415,7 +419,7 @@ async function createUserScopedEduMetaClient(
     };
   }
 
-  await emailAuthCache.recordSuccessfulLogin(email);
+  await recordEmailAuthLogin(emailAuthCache, email);
 
   return {
     ok: true,
@@ -640,6 +644,10 @@ Deno.serve(async (req) => {
     return new Response('ok', { headers: corsHeaders });
   }
 
+  if (req.method !== 'POST') {
+    return jsonResponse({ error: 'Method not allowed' }, { status: 405 });
+  }
+
   let body: Record<string, unknown>;
   try {
     const parsedBody = await req.json();
@@ -712,14 +720,18 @@ Deno.serve(async (req) => {
     }
   }
 
+  if (!email.trim()) {
+    return jsonResponse({ error: 'Unauthorized' }, { status: 401 });
+  }
+
   // let first_login = false;
 
-  if (!emailAuthCache.isAllowed(email) && !(await emailAuthCache.exists(email))) {
+  if (!(await isEmailAuthAllowed(emailAuthCache, email))) {
     const authResponse = await supabaseAuth(createSupabaseClient(), email, password);
     if (authResponse.status !== 200) {
       return authResponse;
     } else {
-      await emailAuthCache.recordSuccessfulLogin(email);
+      await recordEmailAuthLogin(emailAuthCache, email);
       // first_login = true;
     }
   }

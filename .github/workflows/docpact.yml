@@ -61,6 +61,9 @@ jobs:
       - name: Offline CORS, validation, stateless session, and log-client reuse contracts
         run: >-
           deno test --no-config --import-map scripts/fixtures/batch2/import_map.json --allow-env --allow-read=supabase/functions,scripts/fixtures --deny-net scripts/batch2_hardening_test.ts
+      - name: Offline course_search auth, validation, filter, and adjacent-chunk contracts
+        run: >-
+          deno test --no-config --import-map scripts/fixtures/batch2/import_map.json --allow-env --allow-read=supabase/functions,scripts/fixtures --deny-net scripts/course_search_test.ts
 
       - name: Isolated log routing contract
         run: >-

@@ -23,10 +23,10 @@
  * unavailable under AOSS overload; every deleted index still needs 404 readback.
  */
 import { defaultProvider } from '@aws-sdk/credential-provider-node';
+import OpenAI from '@openai/openai';
 import { Client } from '@opensearch-project/opensearch';
 import { AwsSigv4Signer } from '@opensearch-project/opensearch/aws';
 import { Pinecone } from '@pinecone-database/pinecone';
-import OpenAI from '@openai/openai';
 import { Redis } from '@upstash/redis';
 
 const PRODUCTION_REF = 'qyyqlnwqwgvzxnccnbgm';
