@@ -638,14 +638,47 @@ for (const name of allSearchFunctions) {
   );
 
   Deno.test(
-    `${name}: Redis outage falls back to live Supabase Auth without unhandled 500`,
+    `${name}: malformed non-string or whitespace x-api-key returns HTTP 401 + CORS without throwing`,
+    async () => {
+      for (const rawKey of [
+        JSON.stringify({ email: 123, password: 'pass' }),
+        JSON.stringify({ email: '   ', password: 'pass' }),
+        JSON.stringify({ email: 'user@example.com', password: 456 }),
+      ]) {
+        resetObservations();
+        const res = await handlers.get(name)!(
+          new Request(`https://offline.invalid/${name}`, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'x-api-key': btoa(rawKey),
+            },
+            body: JSON.stringify(validPayload(name)),
+          }),
+        );
+        equal(res.status, 401, `${name} rejects malformed x-api-key ${rawKey} with 401`);
+        equal(res.headers.get('Access-Control-Allow-Origin'), '*', `${name} 401 includes CORS`);
+        equal(observations.redisExists, [], `${name} does not touch Redis for malformed key`);
+        equal(observations.signInCalls, [], `${name} does not touch Supabase Auth`);
+        equal(observations.logDocuments, [], `${name} does not log malformed key`);
+      }
+    },
+  );
+
+  Deno.test(
+    `${name}: Redis outage falls back to live Supabase Auth without unhandled 500 or raw error logs`,
     async () => {
       const okEmail = `redis-down-ok+${name}@example.com`;
       const badEmail = `redis-down-bad+${name}@example.com`;
       deniedEmails.add(badEmail);
+      const logged: string[] = [];
+      const origError = console.error;
+      console.error = (...args: unknown[]) => {
+        logged.push(args.map((arg) => String(arg)).join(' '));
+      };
       try {
         resetObservations();
-        providerOverrides.redisError = new Error('Redis ECONNREFUSED');
+        providerOverrides.redisError = new Error('Redis ECONNREFUSED https://secret.redis.invalid');
         const badRes = await makeRequest(
           name,
           JSON.stringify(validPayload(name)),
@@ -656,7 +689,7 @@ for (const name of allSearchFunctions) {
         equal(badRes.headers.get('Access-Control-Allow-Origin'), '*', `${name} 401 includes CORS`);
 
         resetObservations();
-        providerOverrides.redisError = new Error('Redis ECONNREFUSED');
+        providerOverrides.redisError = new Error('Redis ECONNREFUSED https://secret.redis.invalid');
         const okRes = await makeRequest(
           name,
           JSON.stringify(validPayload(name)),
@@ -674,9 +707,47 @@ for (const name of allSearchFunctions) {
           1,
           `${name} performs live Supabase sign-in when Redis read fails`,
         );
+        assert(
+          logged.every((line) => !line.includes('secret.redis.invalid')),
+          `${name} error logs must not include raw Redis error URLs: ${JSON.stringify(logged)}`,
+        );
       } finally {
+        console.error = origError;
         deniedEmails.delete(badEmail);
       }
     },
   );
 }
+
+Deno.test(
+  'edu_search: rejects missing or whitespace credentials before JSON parsing and action dispatch',
+  async () => {
+    const cases: Array<{ label: string; headers: Record<string, string>; body: string }> = [
+      { label: 'missing creds + malformed JSON', headers: {}, body: '{broken' },
+      {
+        label: 'missing creds + unknown action',
+        headers: {},
+        body: JSON.stringify({ action: 'x' }),
+      },
+      {
+        label: 'whitespace header email + list_filter_options',
+        headers: { email: '   ', password: 'valid-password' },
+        body: JSON.stringify({ action: 'list_filter_options' }),
+      },
+    ];
+    for (const c of cases) {
+      resetObservations();
+      const res = await handlers.get('edu_search')!(
+        new Request('https://offline.invalid/edu_search', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', ...c.headers },
+          body: c.body,
+        }),
+      );
+      equal(res.status, 401, `edu_search rejects ${c.label} with 401`);
+      equal(res.headers.get('Access-Control-Allow-Origin'), '*', '401 includes CORS');
+      equal(observations.redisExists, [], 'Does not touch Redis');
+      equal(observations.signInCalls, [], 'Does not touch Supabase Auth');
+    }
+  },
+);

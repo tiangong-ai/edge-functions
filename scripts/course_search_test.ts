@@ -14,6 +14,7 @@ import {
   deniedEmails,
   observations,
   providerOverrides,
+  redisStore,
   resetObservations,
 } from './fixtures/batch2/providers.ts';
 
@@ -108,41 +109,191 @@ Deno.test('course_search: OPTIONS returns 200 and GET/PUT return 405 + CORS', as
 });
 
 Deno.test(
-  'course_search: authenticates before JSON parsing and rejects missing credentials',
+  'course_search: authenticates before JSON parsing and rejects missing or malformed credentials',
   async () => {
     resetObservations();
     const res = await makeCourseRequest('{broken-json');
     equal(res.status, 401, 'Unauthenticated malformed JSON still fails auth with 401');
     equal(res.headers.get('Access-Control-Allow-Origin'), '*', '401 includes CORS');
     equal(observations.signInCalls, [], 'Missing credentials do not invoke Supabase Auth');
+
+    for (const rawPayload of [
+      JSON.stringify({ email: 123, password: 'pass' }),
+      JSON.stringify({ email: '   ', password: 'pass' }),
+    ]) {
+      resetObservations();
+      const badKeyRes = await makeCourseRequest(JSON.stringify({ query: 'hello' }), {
+        headers: { 'x-api-key': btoa(rawPayload) },
+      });
+      equal(badKeyRes.status, 401, `Malformed x-api-key ${rawPayload} returns 401`);
+      equal(badKeyRes.headers.get('Access-Control-Allow-Origin'), '*', '401 includes CORS');
+      equal(observations.signInCalls, [], 'Malformed x-api-key does not invoke Supabase Auth');
+    }
   },
 );
 
 Deno.test(
-  'course_search: Bearer RPC backend failure returns sanitized 503 without leaking internal URLs',
+  'course_search: Bearer RPC errors and unexpected rejection rows return sanitized responses and logs',
   async () => {
-    resetObservations();
-    providerOverrides.redisError = new Error('Redis unreachable');
-    providerOverrides.rpcResult = {
-      data: null,
-      error: {
-        message:
-          'TypeError: error sending request for url (http://127.0.0.1:54321/rest/v1/rpc/verify_kb_api_key): client error (Connect)',
-      },
+    const logged: string[] = [];
+    const origError = console.error;
+    console.error = (...args: unknown[]) => {
+      logged.push(args.map((arg) => String(arg)).join(' '));
     };
 
-    const res = await makeCourseRequest(JSON.stringify({ query: 'water treatment' }), {
-      headers: { Authorization: 'Bearer tg_test_token_1234567890' },
-    });
-    equal(res.status, 503, 'RPC error returns 503');
-    equal(res.headers.get('Access-Control-Allow-Origin'), '*', '503 includes CORS');
-    const body = await res.json();
-    assert(
-      typeof body.error === 'string' &&
-        !body.error.includes('127.0.0.1') &&
-        !body.error.includes('http://'),
-      `Sanitized 503 must not leak internal URL: ${JSON.stringify(body)}`,
-    );
+    try {
+      resetObservations();
+      const customErr = new Error('Redis unreachable at http://127.0.0.1:6379');
+      customErr.name = 'http://127.0.0.1:6379/secret';
+      providerOverrides.redisError = customErr;
+      providerOverrides.rpcResult = {
+        data: null,
+        error: {
+          code: 'http://127.0.0.1:54321/bad-code',
+          message:
+            'TypeError: error sending request for url (http://127.0.0.1:54321/rest/v1/rpc/verify_kb_api_key): client error (Connect)',
+        },
+      };
+
+      const res = await makeCourseRequest(JSON.stringify({ query: 'water treatment' }), {
+        headers: { Authorization: 'Bearer tg_test_token_1234567890' },
+      });
+      equal(res.status, 503, 'RPC error returns 503');
+      equal(res.headers.get('Access-Control-Allow-Origin'), '*', '503 includes CORS');
+      const body = await res.json();
+      assert(
+        typeof body.error === 'string' &&
+          !body.error.includes('127.0.0.1') &&
+          !body.error.includes('http://'),
+        `Sanitized 503 must not leak internal URL: ${JSON.stringify(body)}`,
+      );
+      assert(
+        logged.every((line) => !line.includes('127.0.0.1') && !line.includes('http://')),
+        `Error logs must not leak internal URLs: ${JSON.stringify(logged)}`,
+      );
+
+      resetObservations();
+      providerOverrides.rpcResult = {
+        data: [{ ok: false, status: 503, message: 'internal http://127.0.0.1:54321 diagnostic' }],
+        error: null,
+      };
+      const unexpectedRes = await makeCourseRequest(JSON.stringify({ query: 'water treatment' }), {
+        headers: { Authorization: 'Bearer tg_unexpected_row_1234567890' },
+      });
+      equal(unexpectedRes.status, 503, 'Unexpected RPC rejection status returns 503');
+      equal(
+        await unexpectedRes.json(),
+        { error: 'Authentication service unavailable.' },
+        'Unexpected RPC rejection message is sanitized',
+      );
+
+      resetObservations();
+      providerOverrides.rpcResult = {
+        data: [{ ok: false, status: 401, code: 'revoked_token', message: 'should-use-allowlist' }],
+        error: null,
+      };
+      const revokedRes = await makeCourseRequest(JSON.stringify({ query: 'water treatment' }), {
+        headers: { Authorization: 'Bearer tg_revoked_row_1234567890' },
+      });
+      equal(revokedRes.status, 401, 'Revoked token returns 401');
+      equal(
+        await revokedRes.json(),
+        { error: 'Bearer token has been revoked.' },
+        'Known 401 rejection code maps to allowlisted public message',
+      );
+      resetObservations();
+      providerOverrides.rpcResult = {
+        data: [{ ok: false, status: 403, code: 'constructor', message: 'should-ignore-proto' }],
+        error: null,
+      };
+      const protoRes = await makeCourseRequest(JSON.stringify({ query: 'water treatment' }), {
+        headers: { Authorization: 'Bearer tg_proto_row_1234567890' },
+      });
+      equal(protoRes.status, 403, 'Prototype-key code returns 403');
+      equal(
+        await protoRes.json(),
+        { error: 'Forbidden.' },
+        'Object.prototype keys do not match rejection allowlist',
+      );
+    } finally {
+      console.error = origError;
+    }
+  },
+);
+
+Deno.test(
+  'course_search: fails closed on malformed RPC ok/collection_scope and corrupted cached scope',
+  async () => {
+    const origError = console.error;
+    console.error = () => {};
+    try {
+      resetObservations();
+      providerOverrides.rpcResult = {
+        data: [
+          {
+            ok: 'false',
+            status: 401,
+            actor_user_id: 'actor-1',
+            collection_scope: ['/courses/lca'],
+          },
+        ],
+        error: null,
+      };
+      const stringOkRes = await makeCourseRequest(JSON.stringify({ query: 'water' }), {
+        headers: { Authorization: 'Bearer tg_string_ok_1234567890' },
+      });
+      equal(stringOkRes.status, 401, 'Non-boolean ok="false" is rejected');
+
+      resetObservations();
+      providerOverrides.rpcResult = {
+        data: [
+          {
+            ok: true,
+            actor_user_id: 'actor-1',
+            client_id: 'client-1',
+            collection_scope: '/courses/lca',
+            expires_at: null,
+          },
+        ],
+        error: null,
+      };
+      const badScopeRes = await makeCourseRequest(JSON.stringify({ query: 'water' }), {
+        headers: { Authorization: 'Bearer tg_bad_scope_1234567890' },
+      });
+      equal(badScopeRes.status, 503, 'Non-array collection_scope fails closed with 503');
+      equal(observations.opensearchSearches, [], 'Malformed scope never runs search');
+      equal(observations.redisWrites, [], 'Malformed scope is never cached');
+
+      resetObservations();
+      const token = 'Bearer tg_corrupt_cache_1234567890';
+      providerOverrides.rpcResult = {
+        data: [
+          {
+            ok: true,
+            actor_user_id: 'actor-1',
+            client_id: 'client-1',
+            collection_scope: ['/courses/lca'],
+            expires_at: null,
+          },
+        ],
+        error: null,
+      };
+      const seedRes = await makeCourseRequest(JSON.stringify({ query: 'water' }), {
+        headers: { Authorization: token },
+      });
+      equal(seedRes.status, 200, 'Initial scoped Bearer request caches auth context');
+      const cacheKey = observations.redisWrites[0]?.key;
+      assert(cacheKey, 'Expected cached auth key to be written');
+      redisStore.set(cacheKey, JSON.stringify({ subject: 'client-1', expiresAt: null }));
+      observations.rpcCalls.length = 0;
+      const reverifyRes = await makeCourseRequest(JSON.stringify({ query: 'water' }), {
+        headers: { Authorization: token },
+      });
+      equal(reverifyRes.status, 200, 'Corrupted cache falls back to live RPC');
+      equal(observations.rpcCalls.length, 1, 'Corrupted cache entry missing scope forces RPC');
+    } finally {
+      console.error = origError;
+    }
   },
 );
 
@@ -184,7 +335,7 @@ Deno.test(
 );
 
 Deno.test(
-  'course_search: emits separate per-field OpenSearch terms/range clauses with collectionScope',
+  'course_search: emits independent mandatory collectionScope clause alongside caller tags',
   async () => {
     resetObservations();
     providerOverrides.rpcResult = {
@@ -203,7 +354,7 @@ Deno.test(
     const res = await makeCourseRequest(
       JSON.stringify({
         query: 'life cycle',
-        filter: { course: ['env-101'], language: 'en' },
+        filter: { course: ['env-101'], language: 'en', tags: ['other'] },
         datefilter: { published_at: { gte: 100, lte: 200 }, updated_at: { gte: 50 } },
         topK: 4,
         extK: 0,
@@ -220,11 +371,12 @@ Deno.test(
       [
         { terms: { course: ['env-101'] } },
         { terms: { language: ['en'] } },
+        { terms: { tags: ['other'] } },
         { terms: { tags: ['lca'] } },
         { range: { published_at: { gte: 100, lte: 200 } } },
         { range: { updated_at: { gte: 50 } } },
       ],
-      'Each terms and range field gets its own OpenSearch filter clause',
+      'collectionScope stays a separate mandatory OpenSearch clause instead of unioning with caller tags',
     );
     equal(
       observations.pineconeQueries[0]?.filter,
@@ -232,12 +384,98 @@ Deno.test(
         $and: [
           { course: { $in: ['env-101'] } },
           { language: { $in: ['en'] } },
+          { tags: { $in: ['other'] } },
           { tags: { $in: ['lca'] } },
           { published_at: { $gte: 100, $lte: 200 } },
           { updated_at: { $gte: 50 } },
         ],
       },
-      'Pinecone filter receives matching $and conditions',
+      'Pinecone $and enforces caller tags and collectionScope independently',
+    );
+  },
+);
+
+Deno.test(
+  'course_search: excludes out-of-scope adjacent chunks during scoped extK expansion',
+  async () => {
+    resetObservations();
+    providerOverrides.rpcResult = {
+      data: [
+        {
+          ok: true,
+          actor_user_id: 'actor-1',
+          client_id: 'client-1',
+          collection_scope: ['/courses/lca'],
+          expires_at: null,
+        },
+      ],
+      error: null,
+    };
+    providerOverrides.pineconeMatches = [
+      {
+        id: 'doc-1_1',
+        score: 0.9,
+        metadata: {
+          text: 'Authorized center',
+          raw_relative_path: 'unit1/lecture.pdf',
+          page_number: 2,
+          tags: 'lca',
+        },
+      },
+      {
+        id: 'doc-2_1',
+        score: 0.95,
+        metadata: {
+          text: 'Out-of-scope initial hit',
+          raw_relative_path: 'unit2/secret.pdf',
+          page_number: 1,
+          tags: 'other-course',
+        },
+      },
+    ];
+    providerOverrides.opensearchMget = () =>
+      Promise.resolve({
+        body: {
+          docs: [
+            {
+              _id: 'doc-1_0',
+              found: true,
+              _source: {
+                text: 'Unauthorized previous',
+                raw_relative_path: 'unit1/lecture.pdf',
+                page_number: 1,
+                tags: 'other-course',
+              },
+            },
+            {
+              _id: 'doc-1_2',
+              found: true,
+              _source: {
+                text: 'Authorized next',
+                raw_relative_path: 'unit1/lecture.pdf',
+                page_number: 3,
+                tags: ['lca', 'week1'],
+              },
+            },
+          ],
+        },
+      });
+
+    const res = await makeCourseRequest(JSON.stringify({ query: 'lecture', extK: 1 }), {
+      headers: { Authorization: 'Bearer tg_scoped_extk_1234567890' },
+    });
+    equal(res.status, 200, 'Scoped extK search returns 200');
+    equal(
+      observations.mgetCalls,
+      [{ index: 'course-test-index', ids: ['doc-1_0', 'doc-1_2'] }],
+      'mget targets expected index and neighbor chunk IDs',
+    );
+    const docs = await res.json();
+    equal(docs.length, 1, 'Merged into one document');
+    equal(
+      docs[0].content,
+      'Authorized center\nAuthorized next',
+      'Out-of-scope adjacent chunk is excluded while authorized neighbor merges',
     );
   },
 );

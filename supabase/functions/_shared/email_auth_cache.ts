@@ -31,6 +31,12 @@ function parseExists(result: unknown): boolean {
 
 export type EmailAuthCache = ReturnType<typeof createEmailAuthCache>;
 
+function safeErrorName(error: unknown): string {
+  return error instanceof Error && /^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(error.name)
+    ? error.name
+    : 'UnknownError';
+}
+
 /**
  * Checks per-isolate and Redis email authorization while failing closed on
  * empty emails and degrading gracefully to live auth when Redis is unavailable.
@@ -39,9 +45,10 @@ export async function isEmailAuthAllowed(cache: EmailAuthCache, email: string): 
   if (!email.trim()) return false;
   if (cache.isAllowed(email)) return true;
   try {
+    // shortcut: relies on Upstash/runtime fetch timeout; add per-call AbortSignal if Redis stalls are observed.
     return await cache.exists(email);
   } catch (error) {
-    console.error('Email auth cache read failed:', error);
+    console.error('Email auth cache read failed:', safeErrorName(error));
     return false;
   }
 }
@@ -56,7 +63,7 @@ export async function recordEmailAuthLogin(
   try {
     await cache.recordSuccessfulLogin(email, value);
   } catch (error) {
-    console.error('Email auth cache write failed:', error);
+    console.error('Email auth cache write failed:', safeErrorName(error));
   }
 }
 

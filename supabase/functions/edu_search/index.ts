@@ -384,7 +384,7 @@ async function createUserScopedEduMetaClient(
   email: string,
   password: string,
 ): Promise<UserScopedEduMetaAuthResult> {
-  if (!email || !password) {
+  if (!email.trim() || !password) {
     return {
       ok: false,
       response: jsonResponse({ error: 'Unauthorized' }, { status: 401 }),
@@ -648,18 +648,6 @@ Deno.serve(async (req) => {
     return jsonResponse({ error: 'Method not allowed' }, { status: 405 });
   }
 
-  let body: Record<string, unknown>;
-  try {
-    const parsedBody = await req.json();
-    if (!parsedBody || typeof parsedBody !== 'object' || Array.isArray(parsedBody)) {
-      return jsonResponse({ error: 'Request body must be a JSON object.' }, { status: 400 });
-    }
-
-    body = parsedBody as Record<string, unknown>;
-  } catch {
-    return jsonResponse({ error: 'Request body must be valid JSON.' }, { status: 400 });
-  }
-
   let email = req.headers.get('email') ?? '';
   let password = req.headers.get('password') ?? '';
 
@@ -675,6 +663,22 @@ Deno.serve(async (req) => {
     } else {
       return jsonResponse({ error: 'Invalid API Key' }, { status: 401 });
     }
+  }
+
+  if (!email.trim()) {
+    return jsonResponse({ error: 'Unauthorized' }, { status: 401 });
+  }
+
+  let body: Record<string, unknown>;
+  try {
+    const parsedBody = await req.json();
+    if (!parsedBody || typeof parsedBody !== 'object' || Array.isArray(parsedBody)) {
+      return jsonResponse({ error: 'Request body must be a JSON object.' }, { status: 400 });
+    }
+
+    body = parsedBody as Record<string, unknown>;
+  } catch {
+    return jsonResponse({ error: 'Request body must be valid JSON.' }, { status: 400 });
   }
 
   const action = body.action;
@@ -718,10 +722,6 @@ Deno.serve(async (req) => {
         { status: 500 },
       );
     }
-  }
-
-  if (!email.trim()) {
-    return jsonResponse({ error: 'Unauthorized' }, { status: 401 });
   }
 
   // let first_login = false;
